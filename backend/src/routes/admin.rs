@@ -80,6 +80,7 @@ mod put_settings {
         (status = OK, body = inline(Response)),
         (status = BAD_REQUEST, body = ApiError),
         (status = UNAUTHORIZED, body = ApiError),
+        (status = TOO_MANY_REQUESTS, body = ApiError),
     ), request_body = inline(Payload))]
     pub async fn route(
         state: GetState,
@@ -88,6 +89,15 @@ mod put_settings {
         shared::Payload(data): shared::Payload<Payload>,
     ) -> ApiResponseResult {
         permissions.has_admin_permission("mcplugins.manage")?;
+        state
+            .cache
+            .ratelimit(
+                "mcplugins/admin/settings",
+                10,
+                60,
+                permissions.user_uuid().to_string(),
+            )
+            .await?;
 
         if let Err(errors) = shared::utils::validate_data(&data) {
             return ApiResponse::new_serialized(ApiError::new_strings_value(errors))
@@ -97,6 +107,9 @@ mod put_settings {
 
         // a pasted key with a trailing newline is not a valid header value
         let key = data.curseforge_api_key.trim();
+        if !key.is_empty() {
+            crate::curseforge::api_key_header(key)?;
+        }
 
         let mut settings = state.settings.get_mut().await?;
         let extension = settings.find_mut_extension_settings::<ExtensionSettingsData>()?;
@@ -141,6 +154,7 @@ mod verify {
         (status = OK, body = inline(Response)),
         (status = BAD_REQUEST, body = ApiError),
         (status = UNAUTHORIZED, body = ApiError),
+        (status = TOO_MANY_REQUESTS, body = ApiError),
         (status = BAD_GATEWAY, body = ApiError),
     ), request_body = inline(Payload))]
     pub async fn route(
@@ -181,6 +195,7 @@ mod verify {
             },
         };
 
+        crate::curseforge::api_key_header(&key)?;
         crate::curseforge::verify_key(&key).await?;
 
         ApiResponse::new_serialized(Response {}).ok()

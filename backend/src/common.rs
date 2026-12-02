@@ -30,11 +30,40 @@ pub fn strip_jar_extension(name: &str) -> &str {
     }
 }
 
-/// Whether `url` is an https URL on exactly one of `hosts`.
+/// Whether `url` is an https URL on exactly one of `hosts`, without a custom port or userinfo.
 pub fn is_https_url_on(url: &str, hosts: &[&str]) -> bool {
     url::Url::parse(url).is_ok_and(|url| {
-        url.scheme() == "https" && url.host_str().is_some_and(|host| hosts.contains(&host))
+        url.scheme() == "https"
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.host_str().is_some_and(|host| hosts.contains(&host))
     })
+}
+
+/// Encodes `(name, value)` pairs canonically so values containing `&`, `=` or `%` cannot collide
+/// with separate parameters in a cache key.
+pub fn encode_cache_params(params: &[(&str, String)]) -> String {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (name, value) in params {
+        serializer.append_pair(name, value);
+    }
+    serializer.finish()
+}
+
+/// Appends percent-encoded path segments to `base`.
+pub fn url_with_segments(base: &str, segments: &[&str]) -> String {
+    let mut url = url::Url::parse(base).expect("base URL must be valid");
+    {
+        let mut path = url
+            .path_segments_mut()
+            .expect("base URL must support path segments");
+        path.pop_if_empty();
+        for segment in segments {
+            path.push(segment);
+        }
+    }
+    url.into()
 }
 
 /// `url` when it is an absolute http(s) link, so `javascript:` and similar never reach the page.
@@ -123,11 +152,48 @@ mod tests {
             "https://evil.edge.forgecdn.net/a.jar",
             "https://edge.forgecdn.net.evil.com/a.jar",
             "https://hangarcdn.papermc.io@evil.com/a.jar",
+            "https://user@edge.forgecdn.net/a.jar",
+            "https://user:pass@edge.forgecdn.net/a.jar",
+            "https://:pass@edge.forgecdn.net/a.jar",
+            "https://edge.forgecdn.net:8443/a.jar",
             "ftp://hangarcdn.papermc.io/a.jar",
             "not a url",
         ] {
             assert!(!is_https_url_on(url, hosts), "{url} should be rejected");
         }
+    }
+
+    #[test]
+    fn cache_params_encoding_prevents_parameter_injection() {
+        let injected = encode_cache_params(&[
+            ("searchFilter", "foo&gameVersion=1.21".into()),
+            ("index", "0".into()),
+        ]);
+        let legitimate = encode_cache_params(&[
+            ("searchFilter", "foo".into()),
+            ("gameVersion", "1.21".into()),
+            ("index", "0".into()),
+        ]);
+        assert_ne!(injected, legitimate);
+
+        let encoded_percent = encode_cache_params(&[("q", "a%26b=c".into())]);
+        let literal_amp = encode_cache_params(&[("q", "a&b=c".into())]);
+        assert_ne!(encoded_percent, literal_amp);
+    }
+
+    #[test]
+    fn url_with_segments_encodes_slugs() {
+        assert_eq!(
+            url_with_segments("https://hangar.papermc.io", &["ViaVersion", "ViaVersion"]),
+            "https://hangar.papermc.io/ViaVersion/ViaVersion"
+        );
+        assert_eq!(
+            url_with_segments(
+                "https://www.curseforge.com/minecraft/bukkit-plugins",
+                &["a/b?c#d"]
+            ),
+            "https://www.curseforge.com/minecraft/bukkit-plugins/a%2Fb%3Fc%23d"
+        );
     }
 
     #[test]

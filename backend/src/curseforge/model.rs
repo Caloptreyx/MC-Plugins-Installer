@@ -2,7 +2,8 @@
 //! with Modrinth and Hangar. Kept free of panel types so the mapping can be tested on its own.
 
 use crate::common::{
-    is_https_url_on, is_valid_jar_name, newest_first, non_empty, strip_jar_extension,
+    http_link, is_https_url_on, is_valid_jar_name, newest_first, non_empty, strip_jar_extension,
+    url_with_segments,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -99,7 +100,7 @@ pub struct Asset {
     pub url: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct File {
     pub id: i64,
@@ -127,13 +128,13 @@ pub struct File {
     pub dependencies: Vec<FileDependency>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct FileHash {
     pub value: String,
     pub algo: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct FileDependency {
     pub mod_id: i64,
@@ -241,10 +242,10 @@ pub struct Category {
 }
 
 pub fn summarize(project: &Mod) -> PluginSummary {
-    let url = non_empty(project.links.website_url.clone()).unwrap_or_else(|| {
-        format!(
-            "https://www.curseforge.com/minecraft/bukkit-plugins/{}",
-            project.slug
+    let url = http_link(non_empty(project.links.website_url.clone())).unwrap_or_else(|| {
+        url_with_segments(
+            "https://www.curseforge.com/minecraft/bukkit-plugins",
+            &[&project.slug],
         )
     });
 
@@ -259,7 +260,8 @@ pub fn summarize(project: &Mod) -> PluginSummary {
             .map(|author| author.name.clone())
             .unwrap_or_default(),
         icon_url: project.logo.as_ref().and_then(|logo| {
-            non_empty(logo.thumbnail_url.clone()).or(non_empty(logo.url.clone()))
+            http_link(non_empty(logo.thumbnail_url.clone()))
+                .or_else(|| http_link(non_empty(logo.url.clone())))
         }),
         downloads: project.download_count as i64,
         follows: project.thumbs_up_count,
@@ -291,7 +293,7 @@ pub fn project_details(project: Mod, body: String) -> PluginProject {
     .filter_map(|(label, url)| {
         Some(ProjectLink {
             label: label.to_string(),
-            url: crate::common::http_link(non_empty(url))?,
+            url: http_link(non_empty(url))?,
         })
     })
     .collect();
@@ -587,5 +589,36 @@ mod tests {
             .map(|version| version.id)
             .collect();
         assert_eq!(ids, ["2", "1"]);
+    }
+
+    #[test]
+    fn summaries_sanitize_links_icons_and_encode_slugs() {
+        let project: Mod = serde_json::from_value(serde_json::json!({
+            "id": 1,
+            "name": "Test",
+            "slug": "bad/slug?x=1",
+            "links": {"websiteUrl": "javascript:alert(1)"},
+            "logo": {"thumbnailUrl": "javascript:alert(1)", "url": "https://media.forgecdn.net/full.png"}
+        }))
+        .unwrap();
+
+        let summary = summarize(&project);
+        assert_eq!(
+            summary.url,
+            "https://www.curseforge.com/minecraft/bukkit-plugins/bad%2Fslug%3Fx=1"
+        );
+        assert_eq!(
+            summary.icon_url.as_deref(),
+            Some("https://media.forgecdn.net/full.png")
+        );
+
+        let bad_icon: Mod = serde_json::from_value(serde_json::json!({
+            "id": 2,
+            "name": "Test2",
+            "slug": "ok",
+            "logo": {"thumbnailUrl": "data:image/svg+xml,foo", "url": "/relative.png"}
+        }))
+        .unwrap();
+        assert!(summarize(&bad_icon).icon_url.is_none());
     }
 }

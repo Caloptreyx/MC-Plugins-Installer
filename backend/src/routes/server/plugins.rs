@@ -70,6 +70,8 @@ mod get {
     const FINGERPRINT_CHUNK: usize = 50;
     /// Wings fingerprint requests in flight at once.
     const FINGERPRINT_CONCURRENCY: usize = 3;
+    /// Concurrent Redis operations per batch.
+    const REDIS_CONCURRENCY: usize = 16;
     /// Seconds a file's hash is cached for; the key includes its size and modification time.
     const HASH_CACHE_TTL: u64 = 24 * 60 * 60;
     /// Listings per user and minute.
@@ -224,15 +226,23 @@ mod get {
             // Hashes Wings computed earlier for the same name, size and modification time.
             let mut missing: Vec<(Hash, Vec<usize>)> = Vec::new();
             for hash in Hash::ALL {
-                let lookups = plugins.iter().map(|plugin| {
-                    let key = cache_key(server.uuid, hash, plugin);
-                    let cache = &state.cache;
-                    async move { cache.get::<compact_str::CompactString>(&key).await }
-                });
-                let cached = futures_util::future::join_all(lookups).await;
+                let keys: Vec<(usize, String)> = plugins
+                    .iter()
+                    .enumerate()
+                    .map(|(index, plugin)| (index, cache_key(server.uuid, hash, plugin)))
+                    .collect();
+                let cache = &state.cache;
+                let cached: Vec<(usize, Result<Option<compact_str::CompactString>, anyhow::Error>)> =
+                    futures_util::stream::iter(keys)
+                        .map(|(index, key)| async move {
+                            (index, cache.get::<compact_str::CompactString>(&key).await)
+                        })
+                        .buffer_unordered(REDIS_CONCURRENCY)
+                        .collect()
+                        .await;
 
                 let mut uncached = Vec::new();
-                for (index, value) in cached.into_iter().enumerate() {
+                for (index, value) in cached {
                     match value {
                         Ok(Some(value)) => *hash.slot(&mut plugins[index]) = Some(value),
                         Ok(None) => uncached.push(index),
@@ -242,6 +252,7 @@ mod get {
                         }
                     }
                 }
+                uncached.sort_unstable();
                 for chunk in uncached.chunks(FINGERPRINT_CHUNK) {
                     missing.push((hash, chunk.to_vec()));
                 }
@@ -274,6 +285,7 @@ mod get {
                 .collect()
                 .await;
 
+            let mut to_cache: Vec<(String, compact_str::CompactString)> = Vec::new();
             for (hash, indices, result) in results {
                 let fingerprints = match result {
                     Ok(response) => response.fingerprints,
@@ -293,12 +305,21 @@ mod get {
                         continue;
                     };
                     let key = cache_key(server.uuid, hash, plugin);
-                    if let Err(err) = state.cache.set(&key, HASH_CACHE_TTL, &value).await {
-                        tracing::warn!("failed to cache a plugin hash: {err:#}");
-                    }
+                    to_cache.push((key, value.clone()));
                     *hash.slot(plugin) = Some(value);
                 }
             }
+
+            let cache = &state.cache;
+            futures_util::stream::iter(to_cache)
+                .map(|(key, value)| async move {
+                    if let Err(err) = cache.set(&key, HASH_CACHE_TTL, &value).await {
+                        tracing::warn!("failed to cache a plugin hash: {err:#}");
+                    }
+                })
+                .buffer_unordered(REDIS_CONCURRENCY)
+                .collect::<Vec<_>>()
+                .await;
         }
 
         ApiResponse::new_serialized(Response {

@@ -1,7 +1,9 @@
 //! Hangar API payloads and their mapping onto the plugin model the frontend shares with Modrinth
 //! and CurseForge. Kept free of panel types so the mapping can be tested on its own.
 
-use crate::common::{http_link, is_https_url_on, is_valid_jar_name, newest_first, non_empty};
+use crate::common::{
+    http_link, is_https_url_on, is_valid_jar_name, newest_first, non_empty, url_with_segments,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use utoipa::ToSchema;
@@ -276,7 +278,7 @@ fn platforms_of<V>(map: &HashMap<String, V>) -> Vec<Platform> {
         .collect()
 }
 
-fn entry_for<'a, V>(map: &'a HashMap<String, V>, platform: Platform) -> Option<&'a V> {
+fn entry_for<V>(map: &HashMap<String, V>, platform: Platform) -> Option<&V> {
     map.iter()
         .find(|(key, _)| platform_from_key(key) == Some(platform))
         .map(|(_, value)| value)
@@ -284,6 +286,7 @@ fn entry_for<'a, V>(map: &'a HashMap<String, V>, platform: Platform) -> Option<&
 
 pub fn supports_folia(project: &Project) -> bool {
     project.settings.tags.iter().any(|tag| tag == FOLIA_TAG)
+        && platforms_of(&project.supported_platforms).contains(&Platform::Paper)
 }
 
 pub fn summarize(project: &Project) -> HangarSummary {
@@ -302,17 +305,14 @@ pub fn summarize(project: &Project) -> HangarSummary {
         title: project.name.clone(),
         description: project.description.clone(),
         author: project.namespace.owner.clone(),
-        icon_url: project
-            .avatar_url
-            .clone()
-            .filter(|url| url.starts_with("https://")),
+        icon_url: http_link(non_empty(project.avatar_url.clone())),
         downloads: project.stats.downloads,
         follows: project.stats.stars,
         categories: non_empty(project.category.clone()).into_iter().collect(),
         updated: project.last_updated.clone(),
-        url: format!(
-            "{WEBSITE}/{}/{}",
-            project.namespace.owner, project.namespace.slug
+        url: url_with_segments(
+            WEBSITE,
+            &[&project.namespace.owner, &project.namespace.slug],
         ),
         game_versions: newest_first(
             entry_for(&project.supported_platforms, Platform::Paper)
@@ -652,5 +652,29 @@ mod tests {
         assert_eq!(channel_kind("Beta"), "beta");
         assert_eq!(channel_kind("Preview"), "beta");
         assert_eq!(channel_kind(""), "beta");
+    }
+
+    #[test]
+    fn folia_project_summary_requires_paper_platform() {
+        let mut velocity_only = project();
+        velocity_only
+            .supported_platforms
+            .retain(|platform, _| platform == "VELOCITY");
+        assert!(!supports_folia(&velocity_only));
+        assert_eq!(summarize(&velocity_only).loaders, ["velocity"]);
+    }
+
+    #[test]
+    fn summaries_sanitize_avatar_and_encode_namespace() {
+        let mut p = project();
+        p.namespace.owner = "owner/a".into();
+        p.namespace.slug = "slug?b#c".into();
+        p.avatar_url = Some("javascript:alert(1)".into());
+        let summary = summarize(&p);
+        assert!(summary.icon_url.is_none());
+        assert_eq!(
+            summary.url,
+            "https://hangar.papermc.io/owner%2Fa/slug%3Fb%23c"
+        );
     }
 }

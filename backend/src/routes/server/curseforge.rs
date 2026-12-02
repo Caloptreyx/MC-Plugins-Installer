@@ -79,7 +79,7 @@ mod search {
     #[derive(ToSchema, IntoParams, Validate, Deserialize)]
     #[into_params(parameter_in = Query)]
     pub struct Params {
-        #[garde(range(min = 1))]
+        #[garde(range(min = 1, max = 10_000))]
         #[serde(default = "Pagination::default_page")]
         page: i64,
         #[garde(range(min = 1, max = 50))]

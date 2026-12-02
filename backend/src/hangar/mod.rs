@@ -3,13 +3,13 @@
 
 pub mod model;
 
-use crate::common::CACHE_PREFIX;
+use crate::common::{CACHE_PREFIX, encode_cache_params};
 use axum::http::StatusCode;
 use futures_util::{StreamExt, TryStreamExt};
 use model::{HangarProject, HangarSummary, HangarVersion, Paged, Platform, Project, Version};
 use serde::{Deserialize, de::DeserializeOwned};
 use shared::{State, models::Pagination, response::DisplayError};
-use std::{sync::LazyLock, time::Duration};
+use std::{cmp::Reverse, sync::LazyLock, time::Duration};
 use utoipa::ToSchema;
 
 const API: &str = "https://hangar.papermc.io/api/v1";
@@ -29,6 +29,7 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
             env!("CARGO_PKG_VERSION"),
             " (Calagopus extension dev.caloptreyx.mcplugins)"
         ))
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()
@@ -104,13 +105,34 @@ pub struct SearchQuery {
     pub per_page: i64,
 }
 
+fn search_offset(page: i64, per_page: i64) -> i64 {
+    page.saturating_sub(1).max(0).saturating_mul(per_page.max(0))
+}
+
+fn search_cache_key(params: &[(&str, String)]) -> String {
+    format!(
+        "{CACHE_PREFIX}::hangar::search::{}",
+        encode_cache_params(params)
+    )
+}
+
+fn sort_and_dedup_versions(versions: &mut Vec<HangarVersion>) {
+    versions.sort_by(|a, b| {
+        Reverse(&a.published)
+            .cmp(&Reverse(&b.published))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    versions.dedup_by(|a, b| a.id == b.id);
+    versions.truncate(MAX_VERSIONS as usize);
+}
+
 pub async fn search(
     state: &State,
     query: SearchQuery,
 ) -> Result<Pagination<HangarSummary>, anyhow::Error> {
     let mut params: Vec<(&str, String)> = vec![
         ("limit", query.per_page.to_string()),
-        ("offset", ((query.page - 1) * query.per_page).to_string()),
+        ("offset", search_offset(query.page, query.per_page).to_string()),
         ("platform", query.platform.api_name().to_string()),
     ];
     if let Some(text) = query.query {
@@ -137,14 +159,7 @@ pub async fn search(
         params.push(("sort", sort.to_string()));
     }
 
-    let cache_key = format!(
-        "{CACHE_PREFIX}::hangar::search::{}",
-        params
-            .iter()
-            .map(|(name, value)| format!("{name}={value}"))
-            .collect::<Vec<_>>()
-            .join("&")
-    );
+    let cache_key = search_cache_key(&params);
 
     let (total, data): (i64, Vec<HangarSummary>) = state
         .cache
@@ -218,11 +233,67 @@ pub async fn versions(state: &State, project: &str) -> Result<Vec<HangarVersion>
                     .flat_map(|page| page.result)
                     .map(|version| model::map_version(version, &project_id, folia))
                     .collect();
-                versions.sort_by(|a, b| b.published.cmp(&a.published));
-                versions.dedup_by(|a, b| a.id == b.id);
-                versions.truncate(MAX_VERSIONS as usize);
+                sort_and_dedup_versions(&mut versions);
                 Ok::<_, anyhow::Error>(versions)
             },
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stub_version(id: &str, published: &str) -> HangarVersion {
+        HangarVersion {
+            id: id.into(),
+            project_id: "1".into(),
+            name: id.into(),
+            version_number: id.into(),
+            channel: "release".into(),
+            channel_name: "Release".into(),
+            loaders: vec!["paper".into()],
+            game_versions: vec![],
+            downloads: 0,
+            published: published.into(),
+            files: vec![],
+            dependencies: vec![],
+        }
+    }
+
+    #[test]
+    fn search_cache_key_prevents_param_injection() {
+        let injected = search_cache_key(&[
+            ("platform", "PAPER".into()),
+            ("query", "foo&version=1.21".into()),
+        ]);
+        let legitimate = search_cache_key(&[
+            ("platform", "PAPER".into()),
+            ("query", "foo".into()),
+            ("version", "1.21".into()),
+        ]);
+        assert_ne!(injected, legitimate);
+    }
+
+    #[test]
+    fn search_offset_saturates_without_overflow() {
+        assert_eq!(search_offset(1, 18), 0);
+        assert_eq!(search_offset(3, 18), 36);
+        assert_eq!(search_offset(i64::MAX, 25), i64::MAX);
+        assert_eq!(search_offset(0, 18), 0);
+    }
+
+    #[test]
+    fn sort_and_dedup_versions_is_deterministic_on_equal_timestamps() {
+        let mut versions = vec![
+            stub_version("20", "2026-01-02T00:00:00Z"),
+            stub_version("10", "2026-01-02T00:00:00Z"),
+            stub_version("20", "2026-01-02T00:00:00Z"),
+            stub_version("30", "2026-01-03T00:00:00Z"),
+            stub_version("10", "2026-01-02T00:00:00Z"),
+        ];
+        sort_and_dedup_versions(&mut versions);
+        let ids: Vec<&str> = versions.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(ids, ["30", "10", "20"]);
+    }
 }
