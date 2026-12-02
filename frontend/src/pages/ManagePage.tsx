@@ -37,7 +37,7 @@ import PluginsLayout from '../components/PluginsLayout.tsx';
 import ProviderMark from '../components/ProviderMark.tsx';
 import UpdateAllModal from '../components/UpdateAllModal.tsx';
 import { useErrorMessage } from '../components/useErrorMessage.ts';
-import { fileAvailability, fileFor, type VersionChannel } from '../lib/catalog.ts';
+import { fileAvailability, fileFor, SOURCE_LABELS, type VersionChannel } from '../lib/catalog.ts';
 import { loaderLabel, runsOn } from '../lib/loaders.ts';
 import {
   deletePlugin,
@@ -96,11 +96,26 @@ export default function ManagePage() {
   const enabledCount = plugins.filter((plugin) => plugin.enabled).length;
   const detectedLoader = detection.data?.loader ?? null;
   const duplicates = useMemo(() => duplicateFiles(plugins), [plugins]);
-  const updateMap = updates.data;
+  const updateMap = updates.data?.updates;
   const pendingUpdates = plugins.flatMap((plugin) => {
     const version = updateMap?.get(plugin.fileName);
     return version ? [{ plugin, version }] : [];
   });
+  const failedSources = useMemo(
+    () => [...new Set([...(installed.data?.failedSources ?? []), ...(updates.data?.failedSources ?? [])])],
+    [installed.data?.failedSources, updates.data?.failedSources],
+  );
+  const updateAllNeedsRename =
+    !!detectedLoader &&
+    pendingUpdates.some(({ plugin, version }) => {
+      const file = fileFor(version, detectedLoader);
+      return (
+        fileAvailability(version.source, file) === 'download' &&
+        !!file &&
+        plugin.jarName.toLowerCase() === file.filename.toLowerCase()
+      );
+    });
+  const canUpdateAll = canCreate && canDelete && (!updateAllNeedsRename || canRename);
 
   const unknownSourceHint = curseforge.enabled
     ? tExt('pages.server.plugins.installed.unknownHintCurseforge', {})
@@ -195,12 +210,12 @@ export default function ManagePage() {
     <PluginsLayout tab='installed'>
       <Stack gap='md' mb='md'>
         {changed && (
-          <Alert color='blue' variant='light' icon={<FontAwesomeIcon icon={faCircleInfo} />}>
+          <Alert color='blue' variant='light' icon={faCircleInfo}>
             <Text size='sm'>{tExt('pages.server.plugins.installed.restartHint', {})}</Text>
           </Alert>
         )}
         {installed.data && !installed.data.hashed && (
-          <Alert color='gray' variant='light' icon={<FontAwesomeIcon icon={faCircleInfo} />}>
+          <Alert color='gray' variant='light' icon={faCircleInfo}>
             <Text size='sm'>{tExt('pages.server.plugins.installed.noReadContent', {})}</Text>
           </Alert>
         )}
@@ -208,7 +223,7 @@ export default function ManagePage() {
           <Alert
             color='yellow'
             variant='light'
-            icon={<FontAwesomeIcon icon={faTriangleExclamation} />}
+            icon={faTriangleExclamation}
             title={tExt('pages.server.plugins.installed.leftovers.title', {})}
           >
             <Text size='sm'>
@@ -218,8 +233,17 @@ export default function ManagePage() {
             </Text>
           </Alert>
         )}
+        {failedSources.length > 0 && (
+          <Alert color='yellow' variant='light' icon={faTriangleExclamation}>
+            <Text size='sm'>
+              {tExt('pages.server.plugins.installed.providerOutage', {
+                providers: failedSources.map((source) => SOURCE_LABELS[source]).join(', '),
+              })}
+            </Text>
+          </Alert>
+        )}
         {updates.isError && (
-          <Alert color='yellow' variant='light'>
+          <Alert color='yellow' variant='light' icon={faTriangleExclamation}>
             {tExt('pages.server.plugins.installed.updateCheckFailed', { error: errorMessage(updates.error) })}
           </Alert>
         )}
@@ -273,7 +297,7 @@ export default function ManagePage() {
             <Button
               variant='light'
               leftSection={<FontAwesomeIcon icon={faArrowUp} />}
-              disabled={!canCreate || !canDelete}
+              disabled={!canUpdateAll}
               onClick={() => setUpdateAllOpen(true)}
             >
               {tExt('pages.server.plugins.installed.updateAll', { count: pendingUpdates.length })}
@@ -308,10 +332,20 @@ export default function ManagePage() {
         error={installed.isError ? errorMessage(installed.error) : null}
         pagination={pagination}
         onPageSelect={setPage}
+        empty={
+          <EmptyState
+            flush
+            icon={faBoxOpen}
+            title={tExt('pages.server.plugins.installed.emptyFiltered.title', {})}
+            description={tExt('pages.server.plugins.installed.emptyFiltered.description', {})}
+          />
+        }
       >
         {pagination.data.map((plugin) => {
           const update = updateMap?.get(plugin.fileName) ?? null;
-          const updateAvailability = update ? fileAvailability(update.source, fileFor(update, detectedLoader)) : null;
+          const updateFile = update ? fileFor(update, detectedLoader) : null;
+          const updateAvailability = update ? fileAvailability(update.source, updateFile) : null;
+          const updateSameName = !!updateFile && plugin.jarName.toLowerCase() === updateFile.filename.toLowerCase();
 
           return (
             <TableRow key={plugin.fileName}>
@@ -380,11 +414,12 @@ export default function ManagePage() {
                         variant='light'
                         color='green'
                         leftSection={<FontAwesomeIcon icon={faArrowUp} />}
-                        disabled={!canCreate || !canDelete}
+                        disabled={!canCreate || !canDelete || (updateSameName && !canRename)}
                         onClick={() => openSwitch(plugin, update.id)}
                       >
                         {tExt('pages.server.plugins.installed.updateTo', { version: update.versionNumber })}
                       </Button>
+                      {update.channel !== 'release' && <ChannelBadge channel={update.channel} />}
                       {(updateAvailability === 'manual' || updateAvailability === 'external') && (
                         <Badge size='xs' color='orange' variant='light'>
                           {tExt(`pages.server.plugins.availability.${updateAvailability}`, {})}
@@ -429,7 +464,7 @@ export default function ManagePage() {
                   >
                     <ActionIcon
                       variant='subtle'
-                      disabled={!plugin.project || !canCreate}
+                      disabled={!plugin.project || !canCreate || !canDelete || !canRename}
                       onClick={() => openSwitch(plugin, null)}
                       aria-label={tExt('pages.server.plugins.actions.switchVersion', {})}
                     >
@@ -469,6 +504,7 @@ export default function ManagePage() {
         }}
         installed={switchTarget?.plugin ?? null}
         initialVersionId={switchTarget?.versionId ?? null}
+        onInstalled={() => setChanged(true)}
       />
 
       {detectedLoader && (
@@ -478,8 +514,8 @@ export default function ManagePage() {
           onClose={() => setUpdateAllOpen(false)}
           updates={pendingUpdates}
           loader={detectedLoader}
-          onDone={() => {
-            setChanged(true);
+          onDone={(anyUpdated) => {
+            if (anyUpdated) setChanged(true);
             refresh();
           }}
         />

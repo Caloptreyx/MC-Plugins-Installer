@@ -8,7 +8,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Group, SimpleGrid, Skeleton, Stack } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import Button from '@/elements/buttons/Button.tsx';
 import Card from '@/elements/data-display/Card.tsx';
@@ -72,11 +72,12 @@ export default function BrowsePage() {
   const { data: gameVersions = [] } = useGameVersions();
 
   const requestedSource = params.get('source');
+  const waitingForCurseforge = requestedSource === 'curseforge' && curseforge.isPending;
   const source: PluginSource =
-    isPluginSource(requestedSource) && (requestedSource !== 'curseforge' || curseforge.enabled)
+    isPluginSource(requestedSource) && (requestedSource !== 'curseforge' || curseforge.enabled || curseforge.isPending)
       ? requestedSource
       : 'modrinth';
-  const { data: categories = [] } = useCategories(source);
+  const { data: categories = [] } = useCategories(source, !waitingForCurseforge);
 
   const detectedLoader = detection.data?.loader ?? null;
   const loaderOptions = useLoaderOptions(detectedLoader);
@@ -103,6 +104,7 @@ export default function BrowsePage() {
 
   const [search, setSearch] = useState(query);
   const [debouncedSearch] = useDebouncedValue(search, 350);
+  const lastQuery = useRef(query);
   // The target outlives the open flag so the modal content stays intact during its close animation.
   const [installTarget, setInstallTarget] = useState<PluginSummary | null>(null);
   const [installOpen, setInstallOpen] = useState(false);
@@ -122,9 +124,20 @@ export default function BrowsePage() {
     );
   };
 
+  // Sync local search input when `?q=` changes externally (e.g. browser back/forward).
   useEffect(() => {
-    if (debouncedSearch !== query) update({ q: debouncedSearch });
-  }, [debouncedSearch]);
+    if (query !== lastQuery.current) {
+      lastQuery.current = query;
+      setSearch(query);
+    }
+  }, [query]);
+
+  useEffect(() => {
+    if (debouncedSearch === search && debouncedSearch !== query) {
+      lastQuery.current = debouncedSearch;
+      update({ q: debouncedSearch });
+    }
+  }, [debouncedSearch, search, query]);
 
   // CurseForge only has a "Bukkit Plugins" section; Hangar only has Paper, Velocity and Waterfall downloads.
   const unsupportedLoader =
@@ -147,8 +160,8 @@ export default function BrowsePage() {
     queryKey: pluginQueryKeys.search(source, searchParams),
     queryFn: () => searchPlugins(source, server.uuid, searchParams),
     placeholderData: keepPreviousData,
-    // Wait for detection so the first request is already narrowed to this server.
-    enabled: !detection.isPending && !unsupportedLoader,
+    // Wait for detection (and CurseForge availability when requested) before firing the first search.
+    enabled: !detection.isPending && !waitingForCurseforge && !unsupportedLoader,
   });
 
   const hasFilters = !!(query || loader || gameVersion || category);
@@ -272,7 +285,7 @@ export default function BrowsePage() {
         {unsupportedLoader ? (
           <Alert
             color='yellow'
-            icon={<FontAwesomeIcon icon={faTriangleExclamation} />}
+            icon={faTriangleExclamation}
             title={tExt('pages.server.plugins.browse.unsupported.title', {})}
           >
             <Text size='sm'>
@@ -284,19 +297,28 @@ export default function BrowsePage() {
             </Text>
           </Alert>
         ) : results.error ? (
-          <Alert color='red'>{errorMessage(results.error)}</Alert>
+          <Alert color='red' icon={faTriangleExclamation}>
+            {errorMessage(results.error)}
+          </Alert>
         ) : !results.data ? (
           <SimpleGrid cols={{ base: 1, md: 2, xl: 3 }}>
             {Array.from({ length: 6 }, (_, index) => (
               <Skeleton key={index} height={176} radius='md' />
             ))}
           </SimpleGrid>
-        ) : results.data.total === 0 ? (
-          <EmptyState
-            icon={faBoxOpen}
-            title={tExt('pages.server.plugins.browse.empty.title', {})}
-            description={tExt('pages.server.plugins.browse.empty.description', {})}
-          />
+        ) : results.data.total === 0 || results.data.data.length === 0 ? (
+          <>
+            <EmptyState
+              icon={faBoxOpen}
+              title={tExt('pages.server.plugins.browse.empty.title', {})}
+              description={tExt('pages.server.plugins.browse.empty.description', {})}
+            />
+            {results.data.total > 0 && (
+              <Group justify='flex-end'>
+                <Pagination data={results.data} onPageSelect={(next) => update({ page: String(next) }, false)} />
+              </Group>
+            )}
+          </>
         ) : (
           <>
             <Group justify='space-between'>

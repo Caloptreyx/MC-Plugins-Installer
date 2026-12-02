@@ -1,4 +1,4 @@
-import { faPen, faTriangleExclamation, faXmark } from '@fortawesome/free-solid-svg-icons';
+import { faCircleInfo, faPen, faTriangleExclamation, faXmark } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { type MantineColor, type MantineSize, Paper, SimpleGrid, Stack } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
@@ -41,7 +41,7 @@ export function SoftwareBadge({ software, size = 'md' }: { software: Software; s
 /** Who may set and clear the override file (core enforces the same permissions on the file routes). */
 export function useOverrideAccess() {
   const canSet = useServerCan(['files.read-content', 'files.create', 'files.update'], false);
-  const canClear = useServerCan(['files.read-content', 'files.create', 'files.delete'], false);
+  const canClear = useServerCan(['files.read-content', 'files.create', 'files.update', 'files.delete'], false);
   return { canSet, canClear };
 }
 
@@ -186,7 +186,11 @@ function PanelContent({ detection }: { detection: ServerDetection }) {
       )}
 
       {staleNote && (
-        <Alert color='blue' title={tExt(`pages.server.plugins.software.stale.${staleNote}.title`, {})}>
+        <Alert
+          color='blue'
+          icon={faCircleInfo}
+          title={tExt(`pages.server.plugins.software.stale.${staleNote}.title`, {})}
+        >
           <Text size='sm'>{tExt(`pages.server.plugins.software.stale.${staleNote}.content`, {})}</Text>
         </Alert>
       )}

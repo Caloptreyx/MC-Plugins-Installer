@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { axiosInstance } from '@/api/axios.ts';
+import { axiosInstance, getHttpStatus } from '@/api/axios.ts';
 import deleteFiles from '@/api/server/files/deleteFiles.ts';
 import renameFiles from '@/api/server/files/renameFiles.ts';
 import { parseFromApi } from '@/lib/serialization/api-transform.ts';
-import type { PluginSummary, PluginVersion } from './catalog.ts';
+import type { PluginSource, PluginSummary, PluginVersion } from './catalog.ts';
 import type { InstalledRecord } from './stateFormat.ts';
 import { identifyByFingerprints } from './curseforge.ts';
 import { DISABLED_SUFFIX, jarNameOf } from './fileRules.ts';
@@ -41,6 +41,8 @@ export interface InstalledPlugins {
   leftovers: string[];
   /** Whether jars could be hashed (needs `files.read-content`), i.e. identified at all. */
   hashed: boolean;
+  /** Providers that failed to respond while identifying jars. */
+  failedSources: PluginSource[];
 }
 
 const listingSchema = z.object({
@@ -66,7 +68,7 @@ export const pluginDisplayName = (plugin: InstalledPlugin) =>
  * Hangar has no hash lookup: jars are recognised by the record written when they were installed from here (same jar
  * name and SHA-256). Checked first, so a Hangar jar whose file Modrinth also publishes still shows as Hangar.
  */
-async function identifyHangar(uuid: string, records: InstalledRecord[], plugins: InstalledPlugin[]) {
+async function identifyHangar(uuid: string, records: InstalledRecord[], plugins: InstalledPlugin[]): Promise<boolean> {
   const matched = plugins.flatMap((plugin) => {
     const record = records.find(
       (entry) =>
@@ -75,6 +77,7 @@ async function identifyHangar(uuid: string, records: InstalledRecord[], plugins:
     return record ? [{ plugin, record }] : [];
   });
 
+  let failed = false;
   const projectIds = [...new Set(matched.map(({ record }) => record.project))];
   const projects = await Promise.all(
     projectIds.map(async (id) => {
@@ -84,7 +87,8 @@ async function identifyHangar(uuid: string, records: InstalledRecord[], plugins:
           hangar.getProjectVersions(uuid, id),
         ]);
         return [id, { project, versions }] as const;
-      } catch {
+      } catch (error) {
+        if (getHttpStatus(error) !== 404) failed = true;
         return [id, null] as const;
       }
     }),
@@ -99,6 +103,7 @@ async function identifyHangar(uuid: string, records: InstalledRecord[], plugins:
     plugin.version = found.versions.find((version) => version.id === record.version) ?? null;
     plugin.record = record;
   }
+  return failed;
 }
 
 /** Whether a version runs on the server (or, while the server platform is unknown, on any plugin platform). */
@@ -152,29 +157,45 @@ export async function loadInstalledPlugins(
     record: null,
   }));
 
+  const failedSources: PluginSource[] = [];
+
   if (listing.hashed) {
     const records = await readStateFile(uuid)
       .then(({ state }) => state.installed)
       .catch((): InstalledRecord[] => []);
-    if (records.length > 0) await identifyHangar(uuid, records, plugins);
+    if (records.length > 0 && (await identifyHangar(uuid, records, plugins))) {
+      failedSources.push('hangar');
+    }
 
     const forModrinth = plugins.filter((plugin) => !plugin.project && plugin.sha1);
-    const onModrinth = await identifyByHashes(forModrinth.map((plugin) => plugin.sha1!));
-    for (const plugin of forModrinth) {
-      const match = onModrinth.get(plugin.sha1!);
-      if (match) Object.assign(plugin, match);
+    if (forModrinth.length > 0) {
+      try {
+        const onModrinth = await identifyByHashes(forModrinth.map((plugin) => plugin.sha1!));
+        for (const plugin of forModrinth) {
+          const match = onModrinth.get(plugin.sha1!);
+          if (match) Object.assign(plugin, match);
+        }
+        await pickFittingModrinthVersions(plugins, loader);
+      } catch {
+        failedSources.push('modrinth');
+      }
     }
-    await pickFittingModrinthVersions(plugins, loader);
 
     if (curseforgeEnabled) {
       const unknown = plugins.filter((plugin) => !plugin.project && plugin.fingerprint);
-      const onCurseforge = await identifyByFingerprints(
-        uuid,
-        unknown.map((plugin) => plugin.fingerprint!),
-      );
-      for (const plugin of unknown) {
-        const match = onCurseforge.get(plugin.fingerprint!);
-        if (match) Object.assign(plugin, match);
+      if (unknown.length > 0) {
+        try {
+          const onCurseforge = await identifyByFingerprints(
+            uuid,
+            unknown.map((plugin) => plugin.fingerprint!),
+          );
+          for (const plugin of unknown) {
+            const match = onCurseforge.get(plugin.fingerprint!);
+            if (match) Object.assign(plugin, match);
+          }
+        } catch {
+          failedSources.push('curseforge');
+        }
       }
     }
   }
@@ -183,6 +204,7 @@ export async function loadInstalledPlugins(
     plugins: plugins.sort((a, b) => pluginDisplayName(a).localeCompare(pluginDisplayName(b))),
     leftovers: listing.leftovers,
     hashed: listing.hashed,
+    failedSources,
   };
 }
 

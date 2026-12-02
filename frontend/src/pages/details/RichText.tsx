@@ -5,13 +5,16 @@ import rehypeSanitize from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
 import { markdownComponents } from '@/providers/TranslationProvider.tsx';
 import { safeHref } from '../../lib/fileRules.ts';
+import { stripHtmlIndentation } from '../../lib/format.ts';
 
-// Descriptions are written by plugin authors: images don't send the panel as referrer, and only http(s) links stay links.
+// Descriptions are written by plugin authors: images and links must be absolute http(s) URLs, and images never send
+// the panel as referrer.
 const components: Components = {
   ...markdownComponents,
-  img: ({ node: _node, ...props }: ComponentProps<'img'> & { node?: unknown }) => (
-    <img {...props} referrerPolicy='no-referrer' loading='lazy' />
-  ),
+  img: ({ node: _node, src, ...props }: ComponentProps<'img'> & { node?: unknown }) => {
+    const safe = safeHref(src);
+    return safe ? <img {...props} src={safe} referrerPolicy='no-referrer' loading='lazy' /> : null;
+  },
   a: ({ node: _node, href, children, ...props }: ComponentProps<'a'> & { node?: unknown }) => {
     const safe = safeHref(href);
     return safe ? (
@@ -26,10 +29,10 @@ const components: Components = {
 
 /**
  * Renders Modrinth/Hangar Markdown or CurseForge HTML through a sanitizing Markdown renderer.
- * Indentation is stripped from HTML so nested tags are not mistaken for Markdown code blocks.
+ * Indentation outside `<pre>`/`<code>` is stripped from HTML so nested tags are not mistaken for Markdown code blocks.
  */
 export default function RichText({ content, format }: { content: string; format: 'markdown' | 'html' }) {
-  const source = format === 'html' ? content.replace(/^[ \t]+/gm, '') : content;
+  const source = format === 'html' ? stripHtmlIndentation(content) : content;
 
   return (
     <div className='mcpi-rich-text'>

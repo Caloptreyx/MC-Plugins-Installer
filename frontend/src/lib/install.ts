@@ -8,7 +8,7 @@ import { fileFor, type PluginVersion, type VersionFile } from './catalog.ts';
 import { DISABLED_SUFFIX, isAllowedDownload, isValidJarName, temporaryUploadName } from './fileRules.ts';
 import { deleteInPlugins, type InstalledPlugin, PLUGINS_DIRECTORY, renameInPlugins } from './plugins.ts';
 import { listDirectory } from './serverFiles.ts';
-import { forgetInstalled, recordInstalled } from './stateFile.ts';
+import { forgetInstalled, updateInstalled } from './stateFile.ts';
 
 // Installs run in the browser through the panel's own file routes (pull, rename, delete, upload); after every pull or
 // upload this extension's backend fingerprints the new file and the install is undone when it doesn't match.
@@ -169,7 +169,7 @@ function targetName(file: VersionFile, replacing: InstalledPlugin | null) {
   return replacing && !replacing.enabled ? `${file.filename}${DISABLED_SUFFIX}` : file.filename;
 }
 
-/** After a Hangar install, remember the jar so it can be identified and updated later. */
+/** After a Hangar install (or replacing a Hangar plugin), atomically update the install records. */
 async function rememberHangar(
   uuid: string,
   version: PluginVersion,
@@ -177,15 +177,18 @@ async function rememberHangar(
   replacing: InstalledPlugin | null,
 ) {
   try {
-    if (replacing?.record && replacing.record.file !== file.filename)
-      await forgetInstalled(uuid, [replacing.record.file]);
-    if (version.source === 'hangar' && file.hashes.sha256) {
-      await recordInstalled(uuid, {
-        file: file.filename,
-        sha256: file.hashes.sha256,
-        project: version.projectId,
-        version: version.id,
-      });
+    const remove = replacing?.record ? [replacing.record.file] : [];
+    const add =
+      version.source === 'hangar' && file.hashes.sha256
+        ? {
+            file: file.filename,
+            sha256: file.hashes.sha256,
+            project: version.projectId,
+            version: version.id,
+          }
+        : null;
+    if (remove.length > 0 || add) {
+      await updateInstalled(uuid, { remove, add });
     }
   } catch {
     // Without the record the jar still works; it just shows as unidentified.
@@ -202,6 +205,9 @@ function installableFile(version: PluginVersion, loader: PluginLoader | null): V
   }
   return file;
 }
+
+const isPartialInstallError = (error: unknown) =>
+  error instanceof InstallError && (error.kind === 'oldNotRemoved' || error.kind === 'backupLeft');
 
 /**
  * Downloads `version` into the plugins folder, verifies it and, when `replacing` is given (update, switch version),
@@ -221,12 +227,26 @@ export async function installPluginVersion(
   const existing = await ensurePluginsDirectory(uuid);
   const target = targetName(file, replacing);
 
-  await placeSafely(uuid, target, replacing, existing, async (name) => {
-    await pull(uuid, url, name);
-    if (!(await verifyFile(uuid, name, expected))) {
-      throw new InstallError((await discard(uuid, name)) ? 'mismatch' : 'mismatchLeft', name);
+  try {
+    await placeSafely(uuid, target, replacing, existing, async (name) => {
+      await pull(uuid, url, name);
+      let matches: boolean;
+      try {
+        matches = await verifyFile(uuid, name, expected);
+      } catch (error) {
+        await discard(uuid, name);
+        throw asRateLimit(error);
+      }
+      if (!matches) {
+        throw new InstallError((await discard(uuid, name)) ? 'mismatch' : 'mismatchLeft', name);
+      }
+    });
+  } catch (error) {
+    if (isPartialInstallError(error)) {
+      await rememberHangar(uuid, version, file, replacing);
     }
-  });
+    throw error;
+  }
 
   await rememberHangar(uuid, version, file, replacing);
   return target;
@@ -259,17 +279,35 @@ export async function installUploadedJar(
   form.append('files', upload, temporary);
   await axiosInstance.post(url, form, { headers: { 'Content-Type': 'multipart/form-data' } });
 
-  if (!(await verifyFile(uuid, temporary, expected))) {
+  let matches: boolean;
+  try {
+    matches = await verifyFile(uuid, temporary, expected);
+  } catch (error) {
+    await discard(uuid, temporary);
+    throw asRateLimit(error);
+  }
+  if (!matches) {
     await discard(uuid, temporary);
     throw new InstallError('uploadMismatch', upload.name);
   }
+
+  const cleanupReplacedRecord = async () => {
+    if (replacing?.record) {
+      await forgetInstalled(uuid, [replacing.record.file]).catch(() => undefined);
+    }
+  };
 
   const target = targetName(file, replacing);
   try {
     await placeSafely(uuid, target, replacing, existing, (name) => renameInPlugins(uuid, temporary, name));
   } catch (error) {
-    await discard(uuid, temporary);
+    if (isPartialInstallError(error)) {
+      await cleanupReplacedRecord();
+    } else {
+      await discard(uuid, temporary);
+    }
     throw error;
   }
+  await cleanupReplacedRecord();
   return target;
 }

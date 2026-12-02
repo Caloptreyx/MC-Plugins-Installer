@@ -1,4 +1,4 @@
-import { faCheck, faFloppyDisk, faTrash } from '@fortawesome/free-solid-svg-icons';
+import { faCheck, faFloppyDisk, faTrash, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Center } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,6 +18,7 @@ import { useAdminCan } from '@/plugins/usePermissions.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { ProviderDot } from '../components/ProviderMark.tsx';
 import { getAdminSettings, saveCurseforgeKey, verifyCurseforgeKey } from '../lib/admin.ts';
+import { pluginQueryKeys } from '../lib/queries.ts';
 import { useExtTranslations } from '../translations.ts';
 
 const SETTINGS_KEY = ['dev.caloptreyx.mcplugins', 'admin', 'settings'];
@@ -27,12 +28,20 @@ export default function AdminConfigPage() {
   const { t: tExt, tReact } = useExtTranslations();
   const { addToast } = useToast();
   const queryClient = useQueryClient();
+  const canRead = useAdminCan('mcplugins.read');
   const canManage = useAdminCan('mcplugins.manage');
-  const settings = useQuery({ queryKey: SETTINGS_KEY, queryFn: getAdminSettings });
+  const settings = useQuery({ queryKey: SETTINGS_KEY, queryFn: getAdminSettings, enabled: canRead });
 
   const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState<'save' | 'remove' | 'verify' | null>(null);
 
+  if (!canRead) {
+    return (
+      <Alert color='yellow' icon={faTriangleExclamation}>
+        {tExt('admin.curseforge.noRead', {})}
+      </Alert>
+    );
+  }
   if (settings.isPending) {
     return (
       <Center py='lg'>
@@ -41,7 +50,11 @@ export default function AdminConfigPage() {
     );
   }
   if (settings.isError) {
-    return <Alert color='red'>{httpErrorToHuman(settings.error)}</Alert>;
+    return (
+      <Alert color='red' icon={faTriangleExclamation}>
+        {httpErrorToHuman(settings.error)}
+      </Alert>
+    );
   }
 
   const run = async (action: 'save' | 'remove' | 'verify') => {
@@ -53,6 +66,9 @@ export default function AdminConfigPage() {
       } else {
         const saved = await saveCurseforgeKey(action === 'save' ? apiKey.trim() : '');
         queryClient.setQueryData(SETTINGS_KEY, saved);
+        await queryClient.invalidateQueries({
+          predicate: (query) => pluginQueryKeys.isCurseforgeStatusKey(query.queryKey),
+        });
         setApiKey('');
         addToast(
           action === 'save' ? tExt('admin.curseforge.toast.saved', {}) : tExt('admin.curseforge.toast.removed', {}),

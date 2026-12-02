@@ -16,6 +16,8 @@ interface LoaderDefinition {
   proxy: boolean;
   /** Platform this one is a fork of; a fork runs every plugin its parent runs. */
   parent: PluginLoader | null;
+  /** Additional platforms whose builds are also accepted on this server. */
+  alsoRuns?: PluginLoader[];
 }
 
 const LOADERS: Record<PluginLoader, LoaderDefinition> = {
@@ -26,7 +28,8 @@ const LOADERS: Record<PluginLoader, LoaderDefinition> = {
   spigot: { label: 'Spigot', proxy: false, parent: 'bukkit' },
   bukkit: { label: 'Bukkit', proxy: false, parent: null },
   velocity: { label: 'Velocity', proxy: true, parent: null },
-  bungeecord: { label: 'BungeeCord', proxy: true, parent: null },
+  // Hangar publishes proxy builds for Waterfall; allow running them on BungeeCord as well.
+  bungeecord: { label: 'BungeeCord', proxy: true, parent: null, alsoRuns: ['waterfall'] },
   waterfall: { label: 'Waterfall', proxy: true, parent: 'bungeecord' },
   sponge: { label: 'Sponge', proxy: false, parent: null },
 };
@@ -46,12 +49,16 @@ export function loaderLabel(value: string): string {
   return isPluginLoader(value) ? LOADERS[value].label : value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-/** Modrinth loader ids whose builds run on `loader`: the platform itself followed by its ancestors. */
+/** Modrinth loader ids whose builds run on `loader`: the platform itself, its ancestors, and any accepted peers. */
 export function compatibleLoaders(loader: PluginLoader): PluginLoader[] {
   const chain: PluginLoader[] = [];
+  const add = (id: PluginLoader) => {
+    if (!chain.includes(id)) chain.push(id);
+  };
   let current: PluginLoader | null = loader;
   while (current) {
-    chain.push(current);
+    add(current);
+    for (const extra of LOADERS[current].alsoRuns ?? []) add(extra);
     current = LOADERS[current].parent;
   }
   return chain;

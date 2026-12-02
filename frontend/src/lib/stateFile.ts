@@ -2,7 +2,9 @@ import { getHttpStatus } from '@/api/axios.ts';
 import deleteFiles from '@/api/server/files/deleteFiles.ts';
 import getFileContent from '@/api/server/files/getFileContent.ts';
 import saveFileContent from '@/api/server/files/saveFileContent.ts';
+import statFiles from '@/api/server/files/statFiles.ts';
 import {
+  applyInstalledChange,
   EMPTY_STATE,
   type InstalledRecord,
   parseStateFile,
@@ -22,8 +24,38 @@ export interface StateFileRead {
   problem: StateFileProblem | null;
 }
 
-/** Reads `/.mc-plugins-installer.json` (needs `files.read-content`); a missing file is an empty state. */
+/** Per-server promise queue serializing read-modify-write operations on `.mc-plugins-installer.json`. */
+const writeQueues = new Map<string, Promise<void>>();
+
+function serializeWrite<T>(uuid: string, task: () => Promise<T>): Promise<T> {
+  const previous = writeQueues.get(uuid) ?? Promise.resolve();
+  const run = previous.then(task, task);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  writeQueues.set(uuid, tail);
+  void tail.finally(() => {
+    if (writeQueues.get(uuid) === tail) writeQueues.delete(uuid);
+  });
+  return run;
+}
+
+/** Reads `/.mc-plugins-installer.json` (needs `files.read-content`); checks file size before downloading. */
 export async function readStateFile(uuid: string): Promise<StateFileRead> {
+  try {
+    const entries = await statFiles(uuid, '/', [STATE_FILE_NAME]);
+    const entry = entries.find((item) => item.name === STATE_FILE_NAME) ?? entries[0];
+    if (!entry) return { state: EMPTY_STATE, present: false, problem: null };
+    if (entry.directory || !entry.file) return { state: EMPTY_STATE, present: true, problem: 'invalid' };
+    if (entry.size > STATE_FILE_MAX_BYTES) return { state: EMPTY_STATE, present: true, problem: 'too_large' };
+  } catch (error) {
+    const status = getHttpStatus(error);
+    if (status === 404) return { state: EMPTY_STATE, present: false, problem: null };
+    // Older Wings versions without /files/stat fall through to getFileContent below.
+    if (status !== 405 && status !== 501) throw error;
+  }
+
   let blob: Blob;
   try {
     blob = await getFileContent(uuid, STATE_FILE_PATH);
@@ -47,27 +79,46 @@ async function writeStateFile(uuid: string, state: StateFile) {
 }
 
 /** Saves (or with `null` clears) the manual server software override, keeping the install records. */
-export async function saveOverride(uuid: string, override: SoftwareOverride | null) {
-  const { state } = await readStateFile(uuid);
-  await writeStateFile(uuid, {
-    ...state,
-    override,
-    setAt: override ? new Date().toISOString() : null,
+export function saveOverride(uuid: string, override: SoftwareOverride | null) {
+  return serializeWrite(uuid, async () => {
+    const { state } = await readStateFile(uuid);
+    await writeStateFile(uuid, {
+      ...state,
+      override,
+      setAt: override ? new Date().toISOString() : null,
+    });
   });
 }
 
-/** Remembers a Hangar install (replacing any record for the same jar name). */
-export async function recordInstalled(uuid: string, record: InstalledRecord) {
-  const { state } = await readStateFile(uuid);
-  await writeStateFile(uuid, {
-    ...state,
-    installed: [...state.installed.filter((entry) => entry.file !== record.file), record],
+/**
+ * Atomically removes and/or records Hangar install entries in one serialized read-modify-write.
+ * Refuses to overwrite a corrupt or oversized state file so automatic background writes never discard user data.
+ */
+export function updateInstalled(uuid: string, change: { remove?: readonly string[]; add?: InstalledRecord | null }) {
+  return serializeWrite(uuid, async () => {
+    const { state, problem } = await readStateFile(uuid);
+    if (problem !== null) return;
+    const installed = applyInstalledChange(state.installed, change);
+    const unchanged =
+      installed.length === state.installed.length &&
+      installed.every(
+        (entry, index) =>
+          entry.file === state.installed[index]?.file &&
+          entry.sha256 === state.installed[index]?.sha256 &&
+          entry.project === state.installed[index]?.project &&
+          entry.version === state.installed[index]?.version,
+      );
+    if (!unchanged) await writeStateFile(uuid, { ...state, installed });
   });
 }
 
-/** Drops the records of jars that were removed or replaced. */
-export async function forgetInstalled(uuid: string, files: string[]) {
-  const { state } = await readStateFile(uuid);
-  const installed = state.installed.filter((entry) => !files.includes(entry.file));
-  if (installed.length !== state.installed.length) await writeStateFile(uuid, { ...state, installed });
+/** Remembers a Hangar install (replacing any record for the same jar name, case-insensitively). */
+export function recordInstalled(uuid: string, record: InstalledRecord) {
+  return updateInstalled(uuid, { add: record });
+}
+
+/** Drops the records of jars that were removed or replaced (case-insensitively). */
+export function forgetInstalled(uuid: string, files: string[]) {
+  if (files.length === 0) return Promise.resolve();
+  return updateInstalled(uuid, { remove: files });
 }

@@ -40,3 +40,48 @@ export function gameVersionRange(versions: readonly string[]): string | null {
   if (versions.length === 1) return versions[0];
   return `${versions[versions.length - 1]} – ${versions[0]}`;
 }
+
+/**
+ * Strips leading horizontal whitespace from HTML lines so nested tags are not mistaken for Markdown indented code
+ * blocks, while keeping whitespace inside `<pre>` and `<code>` blocks untouched.
+ */
+export function stripHtmlIndentation(html: string): string {
+  const tagPattern = /<(\/?)(pre|code)\b[^>]*>/gi;
+  let result = '';
+  let lastIndex = 0;
+  let depth = 0;
+  let atLineStart = true;
+
+  const appendPlain = (chunk: string) => {
+    if (!chunk) return;
+    if (depth > 0) {
+      result += chunk;
+    } else {
+      const lines = chunk.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (i > 0) result += '\n';
+        result += i === 0 && !atLineStart ? lines[i] : lines[i].replace(/^[ \t]+/, '');
+      }
+    }
+    atLineStart = chunk.endsWith('\n');
+  };
+
+  for (const match of html.matchAll(tagPattern)) {
+    const index = match.index;
+    appendPlain(html.slice(lastIndex, index));
+
+    const tag = match[0];
+    const isClosing = match[1] === '/';
+    const isSelfClosing = tag.endsWith('/>');
+    result += tag;
+    atLineStart = false;
+
+    if (isClosing) depth = Math.max(0, depth - 1);
+    else if (!isSelfClosing) depth += 1;
+
+    lastIndex = index + tag.length;
+  }
+
+  appendPlain(html.slice(lastIndex));
+  return result;
+}

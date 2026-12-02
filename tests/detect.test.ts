@@ -793,4 +793,71 @@ describe('Vanilla and snapshots', () => {
     );
     assert.ok(result.evidence.every((entry) => entry.detail.length <= 200));
   });
+
+  test('SOFTWARE_WORDS respects word boundaries so vanilla logs mentioning wallpaper or foliage stay vanilla', () => {
+    const result = detect(
+      inputs({
+        root: [file('server.jar', 0)],
+        logs: [file('latest.log', 10)],
+        log: log(
+          '[12:00:00 INFO]: Starting minecraft server version 1.21.4\n' +
+            '[12:00:01 INFO]: Player joined with wallpaper, foliage, forged iron and fabricated quiltwork\n',
+        ),
+      }),
+    );
+    assert.equal(result.software?.value, 'vanilla');
+  });
+
+  test('installer jars do not mark logs stale', () => {
+    const result = detect(
+      inputs({
+        root: [file('server.jar', 0), file('forge-1.21.4-installer.jar', 50)],
+        logs: [file('latest.log', 10)],
+        log: log('[12:00:00 INFO]: This server is running Paper version 1.21.4-232-main@abc (MC: 1.21.4)\n'),
+      }),
+    );
+    assert.equal(result.logStale, false);
+    assert.deepEqual(result.staleSources, []);
+    assert.equal(result.software?.confidence, 'high');
+  });
+
+  test('Sponge log lines identify Sponge with MC and API versions', () => {
+    const vanilla = detect(
+      inputs({
+        root: [file('server.jar', 0)],
+        logs: [file('latest.log', 10)],
+        log: log('[12:00:00] [main/INFO] [Sponge]: Starting SpongeVanilla 1.21.1-12.0.0\n'),
+      }),
+    );
+    assert.deepEqual(vanilla.software, { value: 'sponge', source: 'log', confidence: 'high' });
+    assert.equal(vanilla.loader, 'sponge');
+    assert.equal(vanilla.minecraftVersion?.value, '1.21.1');
+    assert.equal(vanilla.loaderVersion?.value, '12.0.0');
+
+    const api = detect(
+      inputs({
+        root: [file('server.jar', 0)],
+        logs: [file('latest.log', 10)],
+        log: log('[12:00:00] [main/INFO] [Sponge]: Initializing SpongeAPI 12.0.0\n'),
+      }),
+    );
+    assert.equal(api.software?.value, 'sponge');
+    assert.equal(api.loaderVersion?.value, '12.0.0');
+  });
+
+  test('byValue env matching ignores unrelated variables like WORLD_NAME or MOTD', () => {
+    const ignored = detect(
+      inputs({
+        variables: variables({ WORLD_NAME: 'paper', MOTD: 'velocity', LEVEL_NAME: 'sponge' }),
+      }),
+    );
+    assert.equal(ignored.software, null);
+
+    const matched = detect(
+      inputs({
+        variables: variables({ WORLD_NAME: 'paper', TYPE: 'folia' }),
+      }),
+    );
+    assert.deepEqual(matched.software, { value: 'folia', source: 'variables', confidence: 'low' });
+  });
 });

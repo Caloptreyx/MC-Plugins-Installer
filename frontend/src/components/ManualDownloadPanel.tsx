@@ -1,8 +1,13 @@
-import { faArrowUpRightFromSquare, faFileArrowUp, faHandPointRight } from '@fortawesome/free-solid-svg-icons';
+import {
+  faArrowUpRightFromSquare,
+  faFileArrowUp,
+  faHandPointRight,
+  faTriangleExclamation,
+} from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Group, Stack } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Button from '@/elements/buttons/Button.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
 import FileInput from '@/elements/input/FileInput.tsx';
@@ -15,7 +20,7 @@ import type { PluginLoader } from '../lib/loaders.ts';
 import type { InstalledPlugin } from '../lib/plugins.ts';
 import type { InstallTarget } from './InstallPluginModal.tsx';
 import { curseforgeFileUrl } from '../lib/curseforge.ts';
-import { installPluginVersion, installUploadedJar } from '../lib/install.ts';
+import { InstallError, installPluginVersion, installUploadedJar } from '../lib/install.ts';
 import { versionWithFile } from '../lib/modrinth.ts';
 import { useRefreshInstalledPlugins } from '../lib/queries.ts';
 import { useExtTranslations } from '../translations.ts';
@@ -27,7 +32,10 @@ interface Props {
   version: PluginVersion;
   loader: PluginLoader | null;
   installed: InstalledPlugin | null;
-  onInstalled: () => void;
+  canUpdate: boolean;
+  onInstalled: () => Promise<void> | void;
+  onPartialInstalled?: () => Promise<void> | void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 /**
@@ -35,7 +43,16 @@ interface Props {
  * has it (same SHA-1), otherwise let the user download it from CurseForge and upload it; the upload must have the
  * expected CurseForge fingerprint.
  */
-export default function ManualDownloadPanel({ project, version, loader, installed, onInstalled }: Props) {
+export default function ManualDownloadPanel({
+  project,
+  version,
+  loader,
+  installed,
+  canUpdate,
+  onInstalled,
+  onPartialInstalled,
+  onBusyChange,
+}: Props) {
   const { t: tExt } = useExtTranslations();
   const uuid = useServerStore((state) => state.server.uuid);
   const { addToast } = useToast();
@@ -44,6 +61,11 @@ export default function ManualDownloadPanel({ project, version, loader, installe
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const refreshInstalled = useRefreshInstalledPlugins();
+
+  useEffect(() => {
+    onBusyChange?.(busy);
+    return () => onBusyChange?.(false);
+  }, [busy, onBusyChange]);
 
   const sha1 = version.file?.hashes.sha1 ?? null;
   const onModrinth = useQuery({
@@ -59,9 +81,12 @@ export default function ManualDownloadPanel({ project, version, loader, installe
     try {
       await action();
       addToast(done, 'success');
-      onInstalled();
+      await onInstalled();
     } catch (error) {
       const message = errorMessage(error);
+      const installedAnyway =
+        error instanceof InstallError && (error.kind === 'oldNotRemoved' || error.kind === 'backupLeft');
+      if (installedAnyway) await onPartialInstalled?.();
       setFailure(message);
       addToast(message, 'error');
       refreshInstalled();
@@ -77,23 +102,21 @@ export default function ManualDownloadPanel({ project, version, loader, installe
   );
 
   const values = { plugin: project.title, version: version.versionNumber };
+  const doneMessage = installed
+    ? tExt('pages.server.plugins.install.toast.switched', values)
+    : tExt('pages.server.plugins.install.toast.installed', values);
 
   if (onModrinth.data) {
     const identical = onModrinth.data;
     return (
-      <Alert color='blue' icon={<FontAwesomeIcon icon={faHandPointRight} />}>
+      <Alert color='blue' icon={faHandPointRight}>
         <Stack gap='xs'>
           <Text size='sm'>{tExt('pages.server.plugins.manual.onModrinth', {})}</Text>
           <Group>
             <Button
               size='xs'
               loading={busy}
-              onClick={() =>
-                run(
-                  () => installPluginVersion(uuid, identical, loader, installed),
-                  tExt('pages.server.plugins.install.toast.installed', values),
-                )
-              }
+              onClick={() => run(() => installPluginVersion(uuid, identical, loader, installed), doneMessage)}
             >
               {tExt('pages.server.plugins.manual.installFromModrinth', {})}
             </Button>
@@ -105,37 +128,41 @@ export default function ManualDownloadPanel({ project, version, loader, installe
   }
 
   return (
-    <Alert color='yellow' title={tExt('pages.server.plugins.availability.manual', {})}>
+    <Alert color='yellow' icon={faTriangleExclamation} title={tExt('pages.server.plugins.availability.manual', {})}>
       <Stack gap='xs'>
         <Text size='sm'>{tExt('pages.server.plugins.manual.explanation', { file: version.file?.filename ?? '' })}</Text>
         <Anchor href={curseforgeFileUrl(project.slug, version.id)} target='_blank' rel='noopener noreferrer' size='sm'>
           <FontAwesomeIcon icon={faArrowUpRightFromSquare} /> {tExt('pages.server.plugins.manual.openCurseforge', {})}
         </Anchor>
-        <Group align='flex-end' wrap='wrap'>
-          <FileInput
-            style={{ flex: 1, minWidth: 200 }}
-            accept='.jar'
-            label={tExt('pages.server.plugins.manual.uploadLabel', {})}
-            placeholder={tExt('pages.server.plugins.manual.uploadPlaceholder', {})}
-            value={upload}
-            onChange={setUpload}
-            clearable
-          />
-          <Button
-            leftSection={<FontAwesomeIcon icon={faFileArrowUp} />}
-            disabled={!upload}
-            loading={busy}
-            onClick={async () => {
-              if (!upload) return;
-              await run(
-                () => installUploadedJar(uuid, version, upload, installed),
-                tExt('pages.server.plugins.install.toast.installed', values),
-              );
-            }}
-          >
-            {tExt('pages.server.plugins.manual.upload', {})}
-          </Button>
-        </Group>
+        {!canUpdate ? (
+          <Text size='sm' c='red'>
+            {tExt('pages.server.plugins.install.blocked.noUpdateUpload', {})}
+          </Text>
+        ) : (
+          <Group align='flex-end' wrap='wrap'>
+            <FileInput
+              style={{ flex: 1, minWidth: 200 }}
+              accept='.jar'
+              label={tExt('pages.server.plugins.manual.uploadLabel', {})}
+              placeholder={tExt('pages.server.plugins.manual.uploadPlaceholder', {})}
+              value={upload}
+              onChange={setUpload}
+              disabled={busy}
+              clearable
+            />
+            <Button
+              leftSection={<FontAwesomeIcon icon={faFileArrowUp} />}
+              disabled={!upload}
+              loading={busy}
+              onClick={async () => {
+                if (!upload) return;
+                await run(() => installUploadedJar(uuid, version, upload, installed), doneMessage);
+              }}
+            >
+              {tExt('pages.server.plugins.manual.upload', {})}
+            </Button>
+          </Group>
+        )}
         {failureText}
       </Stack>
     </Alert>

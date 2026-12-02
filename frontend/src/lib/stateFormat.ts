@@ -104,3 +104,18 @@ export function serializeStateFile(state: StateFile): string | null {
   if (state.installed.length > 0) data.installed = state.installed;
   return `${JSON.stringify(data, null, 2)}\n`;
 }
+
+const sameFile = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** Applies an atomic removal and/or addition to `installed` using case-insensitive jar name matching. */
+export function applyInstalledChange(
+  installed: readonly InstalledRecord[],
+  change: { remove?: readonly string[]; add?: InstalledRecord | null },
+): InstalledRecord[] {
+  const remove = change.remove ?? [];
+  const filtered = installed.filter(
+    (entry) =>
+      !remove.some((file) => sameFile(entry.file, file)) && (!change.add || !sameFile(entry.file, change.add.file)),
+  );
+  return change.add ? [...filtered, change.add] : filtered;
+}

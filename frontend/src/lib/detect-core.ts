@@ -256,6 +256,19 @@ const SOFTWARE_VARIABLES: [name: string, software: Software][] = [
   ['BUNGEE_VERSION', 'bungeecord'],
 ];
 
+/** Known environment variables whose value names the server software (e.g. `SERVER_TYPE=paper`). */
+const SOFTWARE_TYPE_VARIABLES = [
+  'TYPE',
+  'SERVER_TYPE',
+  'MC_TYPE',
+  'MINECRAFT_TYPE',
+  'SOFTWARE',
+  'SERVER_SOFTWARE',
+  'LOADER',
+  'MOD_LOADER',
+  'PROXY_TYPE',
+];
+
 const LOADER_VERSION = /^[0-9][0-9A-Za-z.+-]{0,63}$/;
 const DETAIL_MAX = 200;
 
@@ -403,7 +416,7 @@ function bungeeVersion(version: string) {
 type PartialClaim = Omit<ClaimInit, 'source' | 'rank'>;
 
 const SOFTWARE_WORDS =
-  /paper|purpur|folia|spigot|bukkit|sponge|fabric|quilt|forge|mohist|arclight|youer|modlauncher|velocity|bungee|waterfall/i;
+  /\b(?:paper|purpur|folia|spigot|bukkit|craftbukkit|sponge|spongevanilla|spongeforge|spongeneo|fabric|quilt|forge|neoforge|mohist|arclight|youer|modlauncher|velocity|bungee|bungeecord|waterfall)\b/i;
 
 /** Findings in the first lines of the server log. */
 function parseLog(content: string): PartialClaim[] {
@@ -493,6 +506,25 @@ function parseLog(content: string): PartialClaim[] {
         software: bungee[1] === 'Waterfall' ? 'waterfall' : 'bungeecord',
         loaderVersion: bungeeVersion(bungee[2]),
       }));
+    }
+
+    const sponge =
+      /\b(?:SpongeVanilla|SpongeForge|SpongeNeo)\b(?:\s+version)?\s+([0-9][0-9A-Za-z.+-]*)|\[Sponge\]:.*?\bSponge(?:API)?\s+([0-9][0-9A-Za-z.+-]*)|\bRunning\s+Sponge\b(?:\s+version)?\s+([0-9][0-9A-Za-z.+-]*)/i.exec(
+        line,
+      );
+    if (sponge) {
+      once('sponge', () => {
+        const raw = sponge[1] ?? sponge[2] ?? sponge[3];
+        const dash = raw.indexOf('-');
+        const mcFromRaw = dash > 0 ? validMinecraft(raw.slice(0, dash)) : null;
+        const loader = mcFromRaw ? validLoaderVersion(raw.slice(dash + 1)) : validLoaderVersion(raw);
+        return {
+          detail: clip(line),
+          software: 'sponge',
+          minecraftVersion: mcFromRaw,
+          loaderVersion: loader,
+        };
+      });
     }
 
     const vanilla = /Starting minecraft server version (\S+)/i.exec(line);
@@ -671,9 +703,10 @@ export function detect(inputs: DetectionInputs): ServerDetection {
     : [];
 
   const rootJars = root.filter((entry) => !entry.directory && /\.jar$/i.test(entry.name));
+  const runnableRootJars = rootJars.filter((entry) => !/-installer\.jar$/i.test(entry.name));
   const libraryEntries = (Object.keys(LIBRARY_DIRS) as LibraryDir[]).flatMap((dir) => libraries(dir) ?? []);
   const installTimes = [
-    ...rootJars.map((entry) => entry.modified),
+    ...runnableRootJars.map((entry) => entry.modified),
     ...libraryEntries.map((entry) => entry.modified),
     inRoot('unix_args.txt', false)?.modified ?? null,
     argsFileTime,
@@ -683,15 +716,20 @@ export function detect(inputs: DetectionInputs): ServerDetection {
   const fresh = (time: number | null | undefined) => installedAt === null || (time != null && time >= installedAt);
 
   // 3 / 6. Log and version_history.json: fresh ones rank above markers, stale ones below files.
+  const latestLogEntry = inputs.logs?.find((entry) => entry.name === 'latest.log' && !entry.directory) ?? null;
+  const proxyLogEntry = inRoot('proxy.log.0', false);
   const logEntry = inputs.log
     ? inputs.log.path === 'logs/latest.log'
-      ? (inputs.logs?.find((entry) => entry.name === 'latest.log') ?? null)
+      ? latestLogEntry
       : inRoot(inputs.log.path, false)
     : null;
-  const presentLog =
-    logEntry ??
-    inputs.logs?.find((entry) => entry.name === 'latest.log' && !entry.directory) ??
-    inRoot('proxy.log.0', false);
+  const newestLogEntry =
+    latestLogEntry && proxyLogEntry
+      ? proxyLogEntry.modified > latestLogEntry.modified
+        ? proxyLogEntry
+        : latestLogEntry
+      : (latestLogEntry ?? proxyLogEntry);
+  const presentLog = logEntry ?? newestLogEntry;
   const historyEntry = inRoot('version_history.json', false);
   const staleSources: ServerDetection['staleSources'] = [];
   if (presentLog !== null && !fresh(presentLog.modified)) staleSources.push('log');
@@ -889,7 +927,8 @@ export function detect(inputs: DetectionInputs): ServerDetection {
   );
   if (variableVersion) add('variables', 7, { detail: variableVersion[0], minecraftVersion: variableVersion[1] });
   const byValue = variables.find(
-    (entry) => entry.envVariable !== 'SERVER_JARFILE' && isSoftware(entry.value.trim().toLowerCase()),
+    (entry) =>
+      SOFTWARE_TYPE_VARIABLES.includes(entry.envVariable.toUpperCase()) && isSoftware(entry.value.trim().toLowerCase()),
   );
   if (byValue) {
     add('variables', 7, {

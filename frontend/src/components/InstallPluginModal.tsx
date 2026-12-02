@@ -2,7 +2,7 @@ import { faCodeBranch, faDownload, faTriangleExclamation } from '@fortawesome/fr
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Center, Group, SimpleGrid, Stack } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Button from '@/elements/buttons/Button.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
 import Spinner from '@/elements/feedback/Spinner.tsx';
@@ -59,9 +59,18 @@ interface Props {
   installed: InstalledPlugin | null;
   /** Version to preselect, e.g. when installing from a row of the Versions table or updating. */
   initialVersionId?: string | null;
+  /** Called whenever a jar is placed on disk (including manual uploads and partial replacements). */
+  onInstalled?: () => void;
 }
 
-function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Props, 'opened'>) {
+function InstallForm({
+  onClose,
+  project,
+  installed,
+  initialVersionId,
+  onInstalled,
+  onBusyChange,
+}: Omit<Props, 'opened'> & { onBusyChange: (busy: boolean) => void }) {
   const { t: tExt, tReact } = useExtTranslations();
   const uuid = useServerStore((state) => state.server.uuid);
   const queryClient = useQueryClient();
@@ -88,8 +97,15 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
   const [preReleasesChoice, setPreReleasesChoice] = useState<boolean>();
   const [skipped, setSkipped] = useState<Set<string>>(new Set());
   const [installing, setInstalling] = useState(false);
+  const [manualBusy, setManualBusy] = useState(false);
   // The last install's failure, shown in the modal until the next attempt.
   const [failure, setFailure] = useState<{ message: string; installedAnyway: boolean } | null>(null);
+
+  const busy = installing || manualBusy;
+  useEffect(() => {
+    onBusyChange(busy);
+    return () => onBusyChange(false);
+  }, [busy, onBusyChange]);
 
   const supportedLoaders = useMemo(
     () => PLUGIN_LOADER_IDS.filter((loader) => versions.some((version) => runsOn(version.loaders, loader))),
@@ -135,14 +151,19 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
   }
 
   if (versionsQuery.isError) {
-    return <Alert color='red'>{errorMessage(versionsQuery.error)}</Alert>;
+    return (
+      <Alert color='red' icon={faTriangleExclamation}>
+        {errorMessage(versionsQuery.error)}
+      </Alert>
+    );
   }
 
   /** Installs the checked dependencies one by one; stops at core's pull limit. */
   const installDependencies = async () => {
     const failed: string[] = [];
     const wanted = dependencyRows.filter(
-      (row) => row.kind === 'required' && !row.installed && row.projectId && !skipped.has(row.projectId),
+      (row) =>
+        row.kind === 'required' && !row.installed && !row.disabled && row.projectId && !skipped.has(row.projectId),
     );
     for (const dependency of wanted) {
       const projectId = dependency.projectId!;
@@ -151,10 +172,16 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
           queryKey: pluginQueryKeys.versions(project.source, projectId),
           queryFn: () => getProjectVersions(project.source, uuid, projectId),
         });
-        const version = preferredVersion(
-          compatibleVersions(depVersions, loader, gameVersion).filter((candidate) => candidate.channel === 'release'),
-          loader,
+        const compatible = compatibleVersions(depVersions, loader, gameVersion);
+        const downloadableReleases = compatible.filter(
+          (candidate) =>
+            candidate.channel === 'release' &&
+            fileAvailability(candidate.source, fileFor(candidate, loader)) === 'download',
         );
+        // Respect preReleases toggle, and fall back to beta/alpha when a dependency has no compatible release.
+        const version = preReleases
+          ? preferredVersion(compatible, loader)
+          : (preferredVersion(downloadableReleases, loader) ?? preferredVersion(compatible, loader));
         if (!version) throw new InstallError('noFile');
         await installPluginVersion(uuid, version, loader, null);
       } catch (error) {
@@ -177,6 +204,7 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
     setFailure(null);
     try {
       await installPluginVersion(uuid, version, loader, installed);
+      onInstalled?.();
       addToast(
         installed
           ? tExt('pages.server.plugins.install.toast.switched', {
@@ -197,7 +225,10 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
       // stays open naming the file, since two copies of a plugin stop it from loading.
       const installedAnyway =
         error instanceof InstallError && (error.kind === 'oldNotRemoved' || error.kind === 'backupLeft');
-      if (installedAnyway) await finishDependencies();
+      if (installedAnyway) {
+        onInstalled?.();
+        await finishDependencies();
+      }
       setFailure({ message, installedAnyway });
       addToast(message, 'error');
     } finally {
@@ -249,7 +280,7 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
           withAsterisk
           label={tExt('pages.server.plugins.install.loader', {})}
           description={detectedLoader ? tExt('pages.server.plugins.install.loaderDetected', {}) : undefined}
-          disabled={!!detectedLoader}
+          disabled={!!detectedLoader || busy}
           data={loaderOptions.map((option) => ({
             ...option,
             disabled: !supportedLoaders.includes(option.value) && option.value !== detectedLoader,
@@ -264,6 +295,7 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
           <Select
             clearable
             searchable
+            disabled={busy}
             label={tExt('pages.server.plugins.install.gameVersion', {})}
             placeholder={tExt('pages.server.plugins.common.anyVersion', {})}
             data={[
@@ -302,11 +334,12 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
           }))}
           value={selected?.id ?? null}
           onChange={setVersionChoice}
-          disabled={candidates.length === 0}
+          disabled={candidates.length === 0 || busy}
           error={candidates.length === 0 ? tExt('pages.server.plugins.install.noVersions', {}) : undefined}
         />
         <Switch
           size='xs'
+          disabled={busy}
           label={tExt('pages.server.plugins.install.preReleases', {})}
           checked={preReleases}
           onChange={(event) => {
@@ -317,7 +350,7 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
       </Stack>
 
       {warnings.length > 0 && (
-        <Alert color='yellow' icon={<FontAwesomeIcon icon={faTriangleExclamation} />}>
+        <Alert color='yellow' icon={faTriangleExclamation}>
           <Stack gap={4}>
             {warnings.map((warning) => (
               <Text key={warning} size='sm'>
@@ -334,9 +367,27 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
           version={selected}
           loader={loader}
           installed={installed}
-          onInstalled={() => {
-            refreshInstalled();
-            onClose();
+          canUpdate={canUpdate}
+          onBusyChange={setManualBusy}
+          onInstalled={async () => {
+            onInstalled?.();
+            setInstalling(true);
+            try {
+              await finishDependencies();
+            } finally {
+              setInstalling(false);
+              refreshInstalled();
+              onClose();
+            }
+          }}
+          onPartialInstalled={async () => {
+            onInstalled?.();
+            setInstalling(true);
+            try {
+              await finishDependencies();
+            } finally {
+              setInstalling(false);
+            }
           }}
         />
       )}
@@ -383,7 +434,7 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
       {failure && (
         <Alert
           color={failure.installedAnyway ? 'yellow' : 'red'}
-          icon={<FontAwesomeIcon icon={faTriangleExclamation} />}
+          icon={faTriangleExclamation}
           title={
             failure.installedAnyway
               ? tExt('pages.server.plugins.install.failure.partialTitle', {})
@@ -410,7 +461,7 @@ function InstallForm({ onClose, project, installed, initialVersionId }: Omit<Pro
             </Button>
           </ConditionalTooltip>
         )}
-        <Button variant='default' onClick={onClose}>
+        <Button variant='default' disabled={busy} onClick={onClose}>
           {failure?.installedAnyway
             ? tExt('pages.server.plugins.actions.close', {})
             : tExt('pages.server.plugins.actions.cancel', {})}
@@ -427,11 +478,15 @@ export default function InstallPluginModal({ opened, onClose, installed, ...rest
   // install cannot flip it into "switch version" mode on the way out.
   const [openedFor, setOpenedFor] = useState(installed);
   if (opened && openedFor !== installed) setOpenedFor(installed);
+  const [busy, setBusy] = useState(false);
 
   return (
     <Modal
       opened={opened}
-      onClose={onClose}
+      onClose={busy ? () => undefined : onClose}
+      closeOnClickOutside={!busy}
+      closeOnEscape={!busy}
+      withCloseButton={!busy}
       size='lg'
       title={
         <Group gap='sm' wrap='nowrap'>
@@ -461,7 +516,15 @@ export default function InstallPluginModal({ opened, onClose, installed, ...rest
         </Group>
       }
     >
-      <InstallForm onClose={onClose} installed={openedFor} {...rest} />
+      {opened && (
+        <InstallForm
+          key={`${rest.project.source}:${rest.project.id}:${rest.initialVersionId ?? ''}`}
+          onClose={onClose}
+          installed={openedFor}
+          onBusyChange={setBusy}
+          {...rest}
+        />
+      )}
     </Modal>
   );
 }

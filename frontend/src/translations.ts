@@ -7,6 +7,7 @@ const translations = defineTranslations({
       curseforge: {
         enabled: 'Enabled',
         notConfigured: 'Not configured',
+        noRead: 'You do not have permission to view the plugin installer settings.',
         description:
           "Plugins from Modrinth and Hangar are always available. To also offer CurseForge's Bukkit plugins, enter a CurseForge API key from the {console}. The key is stored encrypted and is never sent to users.",
         console: 'CurseForge for Studios console',
@@ -46,6 +47,7 @@ const translations = defineTranslations({
           availability: {
             manual: 'Manual download',
             external: 'External download',
+            none: 'Unavailable',
           },
           actions: {
             install: 'Install',
@@ -121,6 +123,7 @@ const translations = defineTranslations({
           },
           details: {
             fallbackTitle: 'Plugin',
+            invalidSource: 'Unknown plugin source.',
             back: 'Back to plugins',
             openOn: 'Open on {source}',
             downloads: 'Downloads',
@@ -182,6 +185,7 @@ const translations = defineTranslations({
               noCreate: 'You do not have permission to create files on this server.',
               noDelete: 'Replacing a plugin requires permission to delete files on this server.',
               noUpdate: 'Replacing a jar with the same name requires permission to rename files on this server.',
+              noUpdateUpload: 'Uploading a plugin manually requires permission to rename files on this server.',
               alreadyInstalled: 'This version is already installed.',
               wrongPlatform: 'This version is built for {platforms}, but this server runs {server}.',
               noFile: 'This version has no jar for this platform.',
@@ -199,6 +203,7 @@ const translations = defineTranslations({
             dependencies: {
               title: 'Required plugins',
               alsoInstall: 'Also install {plugin}',
+              disabled: '{plugin} is installed, but disabled — enable it so this plugin can load.',
               external: '{plugin} (install it yourself)',
               incompatible: 'This plugin is marked as incompatible with: {list}.',
             },
@@ -227,11 +232,12 @@ const translations = defineTranslations({
               disabled: 'Disabled',
               updates: 'Updates ({count})',
             },
-            preReleaseUpdates: 'Include beta updates',
+            preReleaseUpdates: 'Include beta and alpha updates',
             counts: '{total} installed · {enabled} enabled · {disabled} disabled',
             updateAll: 'Update all ({count})',
             updateTo: 'Update to {version}',
             updateCheckFailed: "Couldn't check for updates: {error}",
+            providerOutage: "Couldn't reach {providers}; results from other sources are still shown.",
             restartHint: 'Restart the server to apply plugin changes.',
             noReadContent:
               'You can see the plugin files, but identifying them, checking for updates and reading the server logs needs permission to read file contents.',
@@ -260,6 +266,10 @@ const translations = defineTranslations({
               title: 'No plugins installed',
               description: 'The plugins folder of this server has no plugin jars yet.',
             },
+            emptyFiltered: {
+              title: 'No matching plugins',
+              description: 'Try another search term or switch the status filter.',
+            },
             deleteModal: {
               title: 'Delete plugin',
               content: 'Delete {file} from the plugins folder? Its configuration folder is kept.',
@@ -277,6 +287,7 @@ const translations = defineTranslations({
             row: '{plugin}: {from} → {to}',
             updated: 'Updated',
             failed: 'Failed',
+            noUpdatePermission: 'Needs rename permission',
             start: 'Update {count}',
           },
           errors: {

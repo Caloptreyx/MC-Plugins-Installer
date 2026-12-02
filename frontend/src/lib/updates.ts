@@ -1,65 +1,60 @@
 import type { InstalledPlugin } from './plugins.ts';
-import { fileFor, type PluginVersion, type VersionChannel } from './catalog.ts';
-import { compatibleLoaders, type PluginLoader, runsOn } from './loaders.ts';
+import { fileAvailability, fileFor, type PluginSource, type PluginVersion } from './catalog.ts';
+import { compatibleLoaders } from './loaders.ts';
 import { latestVersions } from './modrinth.ts';
+import { isNewer, newestCandidate, type UpdateTarget } from './updates-core.ts';
 
-export interface UpdateTarget {
-  loader: PluginLoader;
-  /** `null` on proxies or when the Minecraft version is unknown: any version. */
-  gameVersion: string | null;
-  channels: VersionChannel[];
-}
+export type { UpdateTarget } from './updates-core.ts';
 
-const isNewer = (candidate: PluginVersion, current: PluginVersion) =>
-  candidate.id !== current.id && Date.parse(candidate.published) > Date.parse(current.published);
-
-/** The newest candidate that runs on the target and is newer than what is installed. */
-function newestCandidate(current: PluginVersion, candidates: PluginVersion[], target: UpdateTarget) {
-  return (
-    candidates
-      .filter(
-        (candidate) =>
-          target.channels.includes(candidate.channel) &&
-          runsOn(candidate.loaders, target.loader) &&
-          (!target.gameVersion ||
-            candidate.gameVersions.length === 0 ||
-            candidate.gameVersions.includes(target.gameVersion)) &&
-          fileFor(candidate, target.loader) !== null &&
-          isNewer(candidate, current),
-      )
-      .sort((a, b) => Date.parse(b.published) - Date.parse(a.published))[0] ?? null
-  );
+export interface UpdateCheckResult {
+  updates: Map<string, PluginVersion>;
+  /** Providers that failed to respond during the update check. */
+  failedSources: PluginSource[];
 }
 
 /**
  * Newer versions of identified plugins, keyed by file name: Modrinth through its update lookup by SHA-1, CurseForge
- * from the fingerprint match's latest files, Hangar from the project's versions.
+ * from the fingerprint match's latest files, Hangar from the project's versions. A provider outage does not abort
+ * checks for the other providers.
  */
-export async function findUpdates(
-  plugins: InstalledPlugin[],
-  target: UpdateTarget,
-): Promise<Map<string, PluginVersion>> {
+export async function findUpdates(plugins: InstalledPlugin[], target: UpdateTarget): Promise<UpdateCheckResult> {
   const updates = new Map<string, PluginVersion>();
+  const failedSources: PluginSource[] = [];
 
   const modrinth = plugins.filter((plugin) => plugin.version?.source === 'modrinth' && plugin.sha1);
-  const latest = await latestVersions(
-    modrinth.map((plugin) => plugin.sha1!),
-    compatibleLoaders(target.loader),
-    target.gameVersion ? [target.gameVersion] : [],
-    target.channels,
-  );
-  for (const plugin of modrinth) {
-    const candidate = latest.get(plugin.sha1!);
-    if (candidate && fileFor(candidate, target.loader) && isNewer(candidate, plugin.version!)) {
-      updates.set(plugin.fileName, candidate);
+  if (modrinth.length > 0) {
+    try {
+      const latest = await latestVersions(
+        modrinth.map((plugin) => plugin.sha1!),
+        compatibleLoaders(target.loader),
+        target.gameVersion ? [target.gameVersion] : [],
+        target.channels,
+      );
+      for (const plugin of modrinth) {
+        const candidate = latest.get(plugin.sha1!);
+        if (
+          candidate &&
+          fileAvailability(candidate.source, fileFor(candidate, target.loader)) !== 'none' &&
+          isNewer(candidate, plugin.version!)
+        ) {
+          updates.set(plugin.fileName, candidate);
+        }
+      }
+    } catch {
+      failedSources.push('modrinth');
     }
   }
 
   for (const plugin of plugins) {
-    if (!plugin.version || !plugin.latestFiles || plugin.version.source === 'modrinth') continue;
-    const candidate = newestCandidate(plugin.version, plugin.latestFiles, target);
+    if (!plugin.latestFiles) continue;
+    const source = plugin.version?.source ?? plugin.project?.source;
+    if (!source || source === 'modrinth') continue;
+    // Hangar plugins whose installed version is older than the newest 250 versions have `plugin.version === null`
+    // while `plugin.record` still holds the installed version id.
+    if (!plugin.version && !(source === 'hangar' && plugin.record)) continue;
+    const candidate = newestCandidate(plugin.version, plugin.latestFiles, target, plugin.record?.version);
     if (candidate) updates.set(plugin.fileName, candidate);
   }
 
-  return updates;
+  return { updates, failedSources };
 }

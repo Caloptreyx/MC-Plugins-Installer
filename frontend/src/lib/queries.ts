@@ -26,6 +26,8 @@ export const pluginQueryKeys = {
   installed: (uuid: string) => [ROOT, 'server', uuid, 'installed'],
   updates: (uuid: string) => [ROOT, 'server', uuid, 'updates'],
   curseforgeStatus: (uuid: string) => [ROOT, 'server', uuid, 'curseforge-status'],
+  isCurseforgeStatusKey: (queryKey: readonly unknown[]) =>
+    queryKey[0] === ROOT && queryKey[1] === 'server' && queryKey[3] === 'curseforge-status',
   search: (source: PluginSource, params: object) => [ROOT, source, 'search', params],
   project: (source: PluginSource, id: string) => [ROOT, source, 'project', id],
   versions: (source: PluginSource, id: string) => [ROOT, source, 'versions', id],
@@ -74,7 +76,12 @@ export function useInstalledPlugins() {
   const byProject = useMemo(() => {
     const map = new Map<string, InstalledPlugin>();
     for (const plugin of query.data?.plugins ?? []) {
-      if (plugin.project) map.set(projectKey(plugin.project.source, plugin.project.id), plugin);
+      if (!plugin.project) continue;
+      const key = projectKey(plugin.project.source, plugin.project.id);
+      const existing = map.get(key);
+      if (!existing || (plugin.enabled && !existing.enabled)) {
+        map.set(key, plugin);
+      }
     }
     return map;
   }, [query.data]);
@@ -124,12 +131,13 @@ export function useProjectVersions(source: PluginSource, id: string, enabled = t
   });
 }
 
-export function useCategories(source: PluginSource) {
+export function useCategories(source: PluginSource, enabled = true) {
   const uuid = useServerStore((state) => state.server.uuid);
   return useQuery({
     queryKey: pluginQueryKeys.categories(source),
     queryFn: () => getCategories(source, uuid),
     staleTime: HOUR,
+    enabled,
   });
 }
 
