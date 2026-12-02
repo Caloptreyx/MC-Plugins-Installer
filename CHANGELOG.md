@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.5
+
+- Security & backend hardening: canonicalized Redis search cache keys (preventing cache-key poisoning), bounded `page` offsets against integer overflow, disabled cross-host redirects and marked `x-api-key` sensitive on upstream HTTP clients, validated CurseForge API key header characters on save/verify, added rate limiting on admin settings updates, and hardened `/mcplugins/verify` with directory ignore checks, byte-length limits, and hex digest validation.
+- Split CurseForge fingerprint identification (24h cache) from project/`latest_files` metadata (5m cache) so newly published plugin updates appear promptly, and parallelized bounded CurseForge file paging.
+- Allowed installing, updating, and running Hangar `WATERFALL` plugins on BungeeCord servers consistently across Browse, Install, Versions, Updates, and Installed views.
+- Reliability & UX fixes: always discard unverified jars when verification throws, degrade gracefully when a single upstream provider fails, require `files.update` and finish dependencies on manual CurseForge uploads, serialize atomic `.mc-plugins-installer.json` updates, improve Update All / dependency / pre-release / detection edge cases, and preserve `<pre><code>` indentation in descriptions.
+
 ## 1.1.4
 
 - Added Hangar (PaperMC) as a plugin source: browse, view, install and update Paper, Velocity and Waterfall plugins.
