@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0
+
+- Added **SpigotMC (Spiget)** as a 4th plugin source alongside Modrinth, Hangar, and CurseForge, with direct `.jar` ZIP verification, external/premium resource badges, install tracking in `.mc-plugins-installer.json`, and update detection.
+- Added one-click **Restart server** button on the restart reminder banner (gated on `control.restart`).
+- Added **Pin version / ignore updates** persisted in `.mc-plugins-installer.json`, excluding pinned plugins from update counters and **Update all**.
+- Added **Changelog preview** modal with major-version bump highlights on Installed rows and inside **Update all**, plus an optional **Create backup before updating** toggle (gated on `backups.create`).
+- Added **missing-dependency detection** on Installed plugins with one-click install/enable fixes.
+- Added **bulk select actions** (Enable / Disable / Delete), **drag-and-drop `.jar` upload**, and **"Open config folder"** shortcuts on Installed rows.
+- Added **admin policies** (`blocked_projects` and `recommended_projects` strip on Browse) and server activity logging (`server:mcplugins.verify`).
+
 ## 1.1.5
 
 - Security & backend hardening: canonicalized Redis search cache keys (preventing cache-key poisoning), bounded `page` offsets against integer overflow, disabled cross-host redirects and marked `x-api-key` sensitive on upstream HTTP clients, validated CurseForge API key header characters on save/verify, added rate limiting on admin settings updates, and hardened `/mcplugins/verify` with directory ignore checks, byte-length limits, and hex digest validation.
