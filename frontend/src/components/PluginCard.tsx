@@ -18,11 +18,12 @@ import PluginIcon from './PluginIcon.tsx';
 interface Props {
   plugin: PluginSummary;
   installed: InstalledPlugin | null;
+  blocked?: boolean;
   onOpen: () => void;
   onInstall: () => void;
 }
 
-export default function PluginCard({ plugin, installed, onOpen, onInstall }: Props) {
+export default function PluginCard({ plugin, installed, blocked = false, onOpen, onInstall }: Props) {
   const { t: tExt } = useExtTranslations();
   const range = gameVersionRange(plugin.gameVersions);
 
@@ -42,6 +43,11 @@ export default function PluginCard({ plugin, installed, onOpen, onInstall }: Pro
                     {installed.enabled
                       ? tExt('pages.server.plugins.status.installed', {})
                       : tExt('pages.server.plugins.status.disabled', {})}
+                  </Badge>
+                )}
+                {blocked && (
+                  <Badge color='red' variant='light' size='xs'>
+                    {tExt('pages.server.plugins.status.blocked', {})}
                   </Badge>
                 )}
               </Group>
@@ -97,7 +103,7 @@ export default function PluginCard({ plugin, installed, onOpen, onInstall }: Pro
               </Text>
             )}
           </Group>
-          {!installed && (
+          {!installed && !blocked && (
             <ServerCan action='files.create'>
               <Button
                 size='xs'

@@ -1,7 +1,8 @@
-import { faCodeBranch, faDownload, faMagnifyingGlass } from '@fortawesome/free-solid-svg-icons';
+import { faCodeBranch, faDownload, faFileLines, faMagnifyingGlass } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Group, Stack } from '@mantine/core';
 import { useMemo, useState } from 'react';
+import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
 import { ServerCan } from '@/elements/Can.tsx';
 import Badge from '@/elements/data-display/Badge.tsx';
@@ -17,10 +18,17 @@ import FormattedTimestamp from '@/elements/time/FormattedTimestamp.tsx';
 import Text from '@/elements/typography/Text.tsx';
 import { bytesToString } from '@/lib/format/size.ts';
 import type { InstalledPlugin } from '../../lib/plugins.ts';
+import ChangelogModal from '../../components/ChangelogModal.tsx';
 import ChannelBadge from '../../components/ChannelBadge.tsx';
 import LoaderBadge from '../../components/LoaderBadge.tsx';
 import { useLoaderOptions } from '../../components/useLoaderOptions.ts';
-import { fileAvailability, fileFor, type PluginVersion, type VersionChannel } from '../../lib/catalog.ts';
+import {
+  fileAvailability,
+  fileFor,
+  matchesGameVersion,
+  type PluginVersion,
+  type VersionChannel,
+} from '../../lib/catalog.ts';
 import { formatCount, newestFirst } from '../../lib/format.ts';
 import { isPluginLoader, loaderLabel, type PluginLoader, runsOn } from '../../lib/loaders.ts';
 import { useDetection } from '../../lib/queries.ts';
@@ -31,14 +39,24 @@ const SHOWN_GAME_VERSIONS = 3;
 const ALL = 'all';
 
 interface Props {
+  pluginName: string;
   versions: PluginVersion[];
   loading: boolean;
   error: string | null;
   installed: InstalledPlugin | null;
+  adminBlocked?: boolean;
   onInstall: (versionId: string) => void;
 }
 
-export default function VersionsTab({ versions, loading, error, installed, onInstall }: Props) {
+export default function VersionsTab({
+  pluginName,
+  versions,
+  loading,
+  error,
+  installed,
+  adminBlocked = false,
+  onInstall,
+}: Props) {
   const { t: tExt } = useExtTranslations();
   const { data: detection } = useDetection();
 
@@ -55,6 +73,7 @@ export default function VersionsTab({ versions, loading, error, installed, onIns
   // Showing only builds for the detected server is the default.
   const [compatibleChoice, setCompatibleChoice] = useState(true);
   const [page, setPage] = useState(1);
+  const [changelogVersion, setChangelogVersion] = useState<PluginVersion | null>(null);
 
   const compatible = canMatch && compatibleChoice;
   const loader = compatible ? detectedLoader : loaderFilter;
@@ -73,7 +92,7 @@ export default function VersionsTab({ versions, loading, error, installed, onIns
           version.name.toLowerCase().includes(needle) ||
           version.versionNumber.toLowerCase().includes(needle)) &&
         (!loader || runsOn(version.loaders, loader)) &&
-        (!gameVersion || version.gameVersions.includes(gameVersion)) &&
+        (!gameVersion || matchesGameVersion(version.source, version.gameVersions, gameVersion)) &&
         (!channel || version.channel === channel),
     );
   }, [versions, search, loader, gameVersion, channel]);
@@ -178,16 +197,18 @@ export default function VersionsTab({ versions, loading, error, installed, onIns
           const file = fileFor(version, detectedLoader);
           const availability = fileAvailability(version.source, file);
           const wrongPlatform = !!detectedLoader && !runsOn(version.loaders, detectedLoader);
-          const blocked = wrongPlatform
-            ? tExt('pages.server.plugins.install.blocked.wrongPlatform', {
-                platforms: version.loaders.map(loaderLabel).join(', '),
-                server: detectedLoader ? loaderLabel(detectedLoader) : '',
-              })
-            : availability === 'none'
-              ? tExt('pages.server.plugins.install.blocked.noFile', {})
-              : availability === 'external'
-                ? tExt('pages.server.plugins.install.blocked.external', {})
-                : null;
+          const blocked = adminBlocked
+            ? tExt('pages.server.plugins.install.blocked.adminBlocked', {})
+            : wrongPlatform
+              ? tExt('pages.server.plugins.install.blocked.wrongPlatform', {
+                  platforms: version.loaders.map(loaderLabel).join(', '),
+                  server: detectedLoader ? loaderLabel(detectedLoader) : '',
+                })
+              : availability === 'none'
+                ? tExt('pages.server.plugins.install.blocked.noFile', {})
+                : availability === 'external'
+                  ? tExt('pages.server.plugins.install.blocked.external', {})
+                  : null;
 
           return (
             <TableRow key={version.id}>
@@ -251,6 +272,19 @@ export default function VersionsTab({ versions, loading, error, installed, onIns
               <TableData>{file && file.size > 0 ? bytesToString(file.size) : '—'}</TableData>
               <TableData>
                 <Group gap='xs' justify='flex-end' wrap='nowrap'>
+                  {(version.changelog || version.source === 'curseforge') && (
+                    <Tooltip label={tExt('pages.server.plugins.actions.viewChangelog', {})}>
+                      <ActionIcon
+                        size='sm'
+                        variant='subtle'
+                        color='gray'
+                        aria-label={tExt('pages.server.plugins.actions.viewChangelog', {})}
+                        onClick={() => setChangelogVersion(version)}
+                      >
+                        <FontAwesomeIcon icon={faFileLines} />
+                      </ActionIcon>
+                    </Tooltip>
+                  )}
                   {!isInstalled && (
                     <ServerCan action='files.create'>
                       <ConditionalTooltip enabled={!!blocked} label={blocked ?? ''}>
@@ -274,6 +308,14 @@ export default function VersionsTab({ versions, loading, error, installed, onIns
           );
         })}
       </Table>
+
+      <ChangelogModal
+        opened={changelogVersion !== null}
+        onClose={() => setChangelogVersion(null)}
+        pluginName={pluginName}
+        currentVersion={installed?.version?.versionNumber}
+        version={changelogVersion}
+      />
     </Stack>
   );
 }

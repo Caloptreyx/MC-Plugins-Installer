@@ -21,6 +21,7 @@ import {
   fileAvailability,
   fileFor,
   getProjectVersions,
+  matchesGameVersion,
   type PluginSource,
   type PluginVersion,
   preferredVersion,
@@ -28,10 +29,12 @@ import {
 import { newestFirst } from '../lib/format.ts';
 import { InstallError, installPluginVersion } from '../lib/install.ts';
 import { isPluginLoader, loaderLabel, PLUGIN_LOADER_IDS, type PluginLoader, runsOn } from '../lib/loaders.ts';
+import { isProjectBlocked } from '../lib/policy.ts';
 import {
   pluginQueryKeys,
   useDetection,
   useInstalledPlugins,
+  usePluginConfig,
   useProjectVersions,
   useRefreshInstalledPlugins,
 } from '../lib/queries.ts';
@@ -47,6 +50,7 @@ export interface InstallTarget {
   source: PluginSource;
   id: string;
   slug: string;
+  author?: string;
   title: string;
   iconUrl: string | null;
 }
@@ -81,6 +85,7 @@ function InstallForm({
   const canUpdate = useServerCan('files.update');
   const canDelete = useServerCan('files.delete');
   const detection = useDetection();
+  const { blockedProjects } = usePluginConfig();
   const { byProject } = useInstalledPlugins();
   const versionsQuery = useProjectVersions(project.source, project.id);
 
@@ -163,7 +168,12 @@ function InstallForm({
     const failed: string[] = [];
     const wanted = dependencyRows.filter(
       (row) =>
-        row.kind === 'required' && !row.installed && !row.disabled && row.projectId && !skipped.has(row.projectId),
+        row.kind === 'required' &&
+        !row.installed &&
+        !row.disabled &&
+        row.projectId &&
+        !skipped.has(row.projectId) &&
+        !isProjectBlocked(blockedProjects, { source: project.source, id: row.projectId }),
     );
     for (const dependency of wanted) {
       const projectId = dependency.projectId!;
@@ -238,28 +248,34 @@ function InstallForm({
   };
 
   const wrongPlatform = !!selected && !!detectedLoader && !runsOn(selected.loaders, detectedLoader);
+  const adminBlocked = isProjectBlocked(blockedProjects, project);
 
-  const blockedReason = !canCreate
-    ? tExt('pages.server.plugins.install.blocked.noCreate', {})
-    : installed && !canDelete
-      ? tExt('pages.server.plugins.install.blocked.noDelete', {})
-      : replacingSameName && !canUpdate
-        ? tExt('pages.server.plugins.install.blocked.noUpdate', {})
-        : alreadyInstalled
-          ? tExt('pages.server.plugins.install.blocked.alreadyInstalled', {})
-          : wrongPlatform
-            ? tExt('pages.server.plugins.install.blocked.wrongPlatform', {
-                platforms: selected.loaders.map(loaderLabel).join(', '),
-                server: loaderLabel(detectedLoader),
-              })
-            : availability === 'none'
-              ? tExt('pages.server.plugins.install.blocked.noFile', {})
-              : availability === 'external'
-                ? tExt('pages.server.plugins.install.blocked.external', {})
-                : null;
+  const blockedReason = adminBlocked
+    ? tExt('pages.server.plugins.install.blocked.adminBlocked', {})
+    : !canCreate
+      ? tExt('pages.server.plugins.install.blocked.noCreate', {})
+      : installed && !canDelete
+        ? tExt('pages.server.plugins.install.blocked.noDelete', {})
+        : replacingSameName && !canUpdate
+          ? tExt('pages.server.plugins.install.blocked.noUpdate', {})
+          : alreadyInstalled
+            ? tExt('pages.server.plugins.install.blocked.alreadyInstalled', {})
+            : wrongPlatform
+              ? tExt('pages.server.plugins.install.blocked.wrongPlatform', {
+                  platforms: selected.loaders.map(loaderLabel).join(', '),
+                  server: loaderLabel(detectedLoader),
+                })
+              : availability === 'none'
+                ? tExt('pages.server.plugins.install.blocked.noFile', {})
+                : availability === 'external'
+                  ? tExt('pages.server.plugins.install.blocked.external', {})
+                  : null;
 
   const warnings = [
-    selected && gameVersion === null && detectedVersion && !selected.gameVersions.includes(detectedVersion)
+    selected &&
+    gameVersion === null &&
+    detectedVersion &&
+    !matchesGameVersion(selected.source, selected.gameVersions, detectedVersion)
       ? tExt('pages.server.plugins.install.warning.gameVersion', { version: detectedVersion })
       : null,
     !detectedLoader ? tExt('pages.server.plugins.install.warning.notDetected', {}) : null,
@@ -409,10 +425,15 @@ function InstallForm({
 
       {selectedFile && availability === 'download' && (
         <Text size='xs' c='dimmed'>
-          {tReact('pages.server.plugins.install.fileHint', {
-            file: <code>{selectedFile.filename}</code>,
-            size: bytesToString(selectedFile.size),
-          })}{' '}
+          {tReact(
+            selected?.source === 'spiget'
+              ? 'pages.server.plugins.install.fileHintJarCheck'
+              : 'pages.server.plugins.install.fileHint',
+            {
+              file: <code>{selectedFile.filename}</code>,
+              size: bytesToString(selectedFile.size),
+            },
+          )}{' '}
           {installed && !alreadyInstalled
             ? tReact(
                 installed.enabled

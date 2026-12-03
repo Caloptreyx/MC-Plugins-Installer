@@ -39,12 +39,15 @@ import InstallPluginModal from '../components/InstallPluginModal.tsx';
 import LoaderBadge from '../components/LoaderBadge.tsx';
 import PluginIcon from '../components/PluginIcon.tsx';
 import ProviderMark from '../components/ProviderMark.tsx';
+import RestartBanner from '../components/RestartBanner.tsx';
 import UnsupportedServer from '../components/UnsupportedServer.tsx';
 import { useErrorMessage } from '../components/useErrorMessage.ts';
 import { isPluginSource, type PluginSource, projectKey, SOURCE_LABELS } from '../lib/catalog.ts';
 import { safeHref } from '../lib/fileRules.ts';
 import { formatCount } from '../lib/format.ts';
-import { useDetection, useInstalledPlugins, useProject, useProjectVersions } from '../lib/queries.ts';
+import { isProjectBlocked } from '../lib/policy.ts';
+import { useDetection, useInstalledPlugins, usePluginConfig, useProject, useProjectVersions } from '../lib/queries.ts';
+import { markRestartNeeded } from '../lib/restartBanner.ts';
 import { pluginDetailsUrl, pluginsUrl } from '../lib/routes.ts';
 import { useExtTranslations } from '../translations.ts';
 import RichText from './details/RichText.tsx';
@@ -86,12 +89,14 @@ export default function PluginDetailsPage() {
   const source: PluginSource = validSource ? params.source : 'modrinth';
   const projectId = params.projectId ?? '';
   const tab: Tab = TABS.find((value) => value === params.tab) ?? 'description';
-  const serverId = useServerStore((state) => state.server.uuidShort);
+  const server = useServerStore((state) => state.server);
+  const serverId = server.uuidShort;
   const navigate = useNavigate();
   const location = useLocation();
   const errorMessage = useErrorMessage();
 
   const detection = useDetection();
+  const pluginConfig = usePluginConfig();
   const unsupported =
     !!detection.data &&
     (!detection.data.minecraft || detection.data.family === 'mods' || detection.data.family === 'vanilla');
@@ -106,6 +111,7 @@ export default function PluginDetailsPage() {
 
   const data = project.data;
   const installed = data ? (byProject.get(projectKey(data.source, data.id)) ?? null) : null;
+  const blocked = !!data && isProjectBlocked(pluginConfig.blockedProjects, data);
   const projectUrl = data ? safeHref(data.url) : null;
 
   const goBack = () => {
@@ -123,6 +129,7 @@ export default function PluginDetailsPage() {
       ) : (
         <Stack gap='md'>
           <DetectionAlert />
+          <RestartBanner mb={0} />
 
           <Group>
             <Button variant='subtle' color='gray' leftSection={<FontAwesomeIcon icon={faArrowLeft} />} onClick={goBack}>
@@ -158,6 +165,11 @@ export default function PluginDetailsPage() {
                               : tExt('pages.server.plugins.status.disabled', {})}
                           </Badge>
                         )}
+                        {blocked && (
+                          <Badge color='red' variant='light'>
+                            {tExt('pages.server.plugins.status.blocked', {})}
+                          </Badge>
+                        )}
                       </Group>
                       <Group gap='xs'>
                         {data.author && (
@@ -188,6 +200,7 @@ export default function PluginDetailsPage() {
                       <Button
                         size='md'
                         color='blue'
+                        disabled={blocked}
                         leftSection={<FontAwesomeIcon icon={installed ? faCodeBranch : faDownload} />}
                         onClick={() => setInstallVersionId(null)}
                       >
@@ -249,6 +262,12 @@ export default function PluginDetailsPage() {
                 </Group>
               </Card>
 
+              {blocked && (
+                <Alert color='red' icon={faTriangleExclamation}>
+                  {tExt('pages.server.plugins.details.blockedAlert', {})}
+                </Alert>
+              )}
+
               {installed && (
                 <Alert
                   color={installed.enabled ? 'green' : 'gray'}
@@ -304,10 +323,12 @@ export default function PluginDetailsPage() {
                 </Tabs.Panel>
                 <Tabs.Panel value='versions' pt='md'>
                   <VersionsTab
+                    pluginName={data.title}
                     versions={versions.data ?? []}
                     loading={versions.isPending}
                     error={versions.error ? errorMessage(versions.error) : null}
                     installed={installed}
+                    adminBlocked={blocked}
                     onInstall={setInstallVersionId}
                   />
                 </Tabs.Panel>
@@ -320,11 +341,13 @@ export default function PluginDetailsPage() {
                   source: data.source,
                   id: data.id,
                   slug: data.slug,
+                  author: data.author,
                   title: data.title,
                   iconUrl: data.iconUrl,
                 }}
                 installed={installed}
                 initialVersionId={installVersionId}
+                onInstalled={() => markRestartNeeded(server.uuid)}
               />
             </>
           )}

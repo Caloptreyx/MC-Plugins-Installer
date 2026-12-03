@@ -1,16 +1,20 @@
 import {
   faBoxOpen,
+  faDownload,
   faFilterCircleXmark,
   faMagnifyingGlass,
+  faStar,
   faTriangleExclamation,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Group, SimpleGrid, Skeleton, Stack } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import Button from '@/elements/buttons/Button.tsx';
+import { ServerCan } from '@/elements/Can.tsx';
+import Badge from '@/elements/data-display/Badge.tsx';
 import Card from '@/elements/data-display/Card.tsx';
 import { Pagination } from '@/elements/data-display/Table.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
@@ -24,11 +28,13 @@ import Text from '@/elements/typography/Text.tsx';
 import { useServerStore } from '@/stores/server.ts';
 import InstallPluginModal from '../components/InstallPluginModal.tsx';
 import PluginCard from '../components/PluginCard.tsx';
+import PluginIcon from '../components/PluginIcon.tsx';
 import PluginsLayout from '../components/PluginsLayout.tsx';
 import ProviderMark from '../components/ProviderMark.tsx';
 import { useErrorMessage } from '../components/useErrorMessage.ts';
 import { useLoaderOptions } from '../components/useLoaderOptions.ts';
 import {
+  getProject,
   hangarPlatformFor,
   isPluginSource,
   PLUGIN_SOURCES,
@@ -37,17 +43,20 @@ import {
   projectKey,
   type SearchSort,
   searchPlugins,
+  spigetSupportsLoader,
 } from '../lib/catalog.ts';
 import { HANGAR_CATEGORIES, type HangarCategory } from '../lib/hangar.ts';
 import { isPluginLoader, isProxyLoader, loaderLabel, runsOn } from '../lib/loaders.ts';
+import { isProjectBlocked, parsePolicyEntry } from '../lib/policy.ts';
 import {
   pluginQueryKeys,
   useCategories,
-  useCurseforgeEnabled,
   useDetection,
   useGameVersions,
   useInstalledPlugins,
+  usePluginConfig,
 } from '../lib/queries.ts';
+import { markRestartNeeded } from '../lib/restartBanner.ts';
 import { pluginDetailsUrl } from '../lib/routes.ts';
 import { useExtTranslations } from '../translations.ts';
 
@@ -67,14 +76,18 @@ export default function BrowsePage() {
   const errorMessage = useErrorMessage();
   const [params, setParams] = useSearchParams();
   const detection = useDetection();
-  const curseforge = useCurseforgeEnabled();
+  const pluginConfig = usePluginConfig();
   const { byProject } = useInstalledPlugins();
   const { data: gameVersions = [] } = useGameVersions();
 
+  const curseforgeEnabled = pluginConfig.curseforgeEnabled;
+  const blockedProjects = pluginConfig.blockedProjects;
+  const recommendedProjects = pluginConfig.recommendedProjects;
+
   const requestedSource = params.get('source');
-  const waitingForCurseforge = requestedSource === 'curseforge' && curseforge.isPending;
+  const waitingForCurseforge = requestedSource === 'curseforge' && pluginConfig.isPending;
   const source: PluginSource =
-    isPluginSource(requestedSource) && (requestedSource !== 'curseforge' || curseforge.enabled || curseforge.isPending)
+    isPluginSource(requestedSource) && (requestedSource !== 'curseforge' || curseforgeEnabled || pluginConfig.isPending)
       ? requestedSource
       : 'modrinth';
   const { data: categories = [] } = useCategories(source, !waitingForCurseforge);
@@ -139,10 +152,38 @@ export default function BrowsePage() {
     }
   }, [debouncedSearch, search, query]);
 
-  // CurseForge only has a "Bukkit Plugins" section; Hangar only has Paper, Velocity and Waterfall downloads.
+  // Show recommended strip when no user search/category/page filters are active.
+  const showRecommended = !query && !category && page === 1 && recommendedProjects.length > 0;
+  const recommendedRefs = useMemo(
+    () =>
+      showRecommended
+        ? recommendedProjects
+            .map(parsePolicyEntry)
+            .filter(
+              (entry): entry is NonNullable<ReturnType<typeof parsePolicyEntry>> =>
+                entry !== null && (entry.source !== 'curseforge' || curseforgeEnabled),
+            )
+            .slice(0, 12)
+        : [],
+    [showRecommended, recommendedProjects, curseforgeEnabled],
+  );
+  const recommendedQueries = useQueries({
+    queries: recommendedRefs.map((entry) => ({
+      queryKey: pluginQueryKeys.project(entry.source, entry.id),
+      queryFn: () => getProject(entry.source, server.uuid, entry.id),
+      staleTime: 5 * 60 * 1000,
+    })),
+  });
+  const recommendedItems = recommendedQueries
+    .map((q) => q.data)
+    .filter((item): item is NonNullable<typeof item> => !!item && !isProjectBlocked(blockedProjects, item));
+
+  // CurseForge only has "Bukkit Plugins"; Hangar has Paper/Velocity/Waterfall; Spiget targets Bukkit/Spigot/Paper/Folia/BungeeCord/Waterfall.
   const unsupportedLoader =
     loader &&
-    ((source === 'curseforge' && !runsOn(['bukkit'], loader)) || (source === 'hangar' && !hangarPlatformFor(loader)))
+    ((source === 'curseforge' && !runsOn(['bukkit'], loader)) ||
+      (source === 'hangar' && !hangarPlatformFor(loader)) ||
+      (source === 'spiget' && !spigetSupportsLoader(loader)))
       ? loader
       : null;
 
@@ -185,10 +226,10 @@ export default function BrowsePage() {
                 onChange={(value) => update({ source: value === 'modrinth' ? null : value, category: null })}
                 data={PLUGIN_SOURCES.map((value) => ({
                   value,
-                  disabled: value === 'curseforge' && !curseforge.enabled,
+                  disabled: value === 'curseforge' && !curseforgeEnabled,
                   label: (
                     <ConditionalTooltip
-                      enabled={value === 'curseforge' && !curseforge.enabled}
+                      enabled={value === 'curseforge' && !curseforgeEnabled}
                       label={tExt('pages.server.plugins.browse.curseforgeDisabled', {})}
                     >
                       <ProviderMark source={value} />
@@ -282,6 +323,68 @@ export default function BrowsePage() {
           </Stack>
         </Card>
 
+        {showRecommended && recommendedItems.length > 0 && (
+          <Card p='md'>
+            <Stack gap='sm'>
+              <Group gap='xs'>
+                <FontAwesomeIcon icon={faStar} />
+                <Text fw={600} size='sm'>
+                  {tExt('pages.server.plugins.browse.recommendedTitle', {})}
+                </Text>
+              </Group>
+              <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing='sm'>
+                {recommendedItems.map((plugin) => {
+                  const existing = byProject.get(projectKey(plugin.source, plugin.id)) ?? null;
+                  return (
+                    <Card
+                      key={`rec-${plugin.source}-${plugin.id}`}
+                      p='sm'
+                      hoverable
+                      onClick={() => navigate(pluginDetailsUrl(server.uuidShort, plugin.source, plugin.id))}
+                    >
+                      <Group justify='space-between' wrap='nowrap' gap='sm'>
+                        <Group gap='sm' wrap='nowrap' style={{ minWidth: 0, flex: 1 }}>
+                          <PluginIcon url={plugin.iconUrl} name={plugin.title} size={36} />
+                          <Stack gap={2} style={{ minWidth: 0 }}>
+                            <Text fw={600} size='sm' truncate>
+                              {plugin.title}
+                            </Text>
+                            <Text size='xs' c='dimmed' component='div'>
+                              <ProviderMark source={plugin.source} />
+                            </Text>
+                          </Stack>
+                        </Group>
+                        {existing ? (
+                          <Badge color={existing.enabled ? 'green' : 'gray'} variant='light' size='xs'>
+                            {existing.enabled
+                              ? tExt('pages.server.plugins.status.installed', {})
+                              : tExt('pages.server.plugins.status.disabled', {})}
+                          </Badge>
+                        ) : (
+                          <ServerCan action='files.create'>
+                            <Button
+                              size='compact-xs'
+                              variant='light'
+                              leftSection={<FontAwesomeIcon icon={faDownload} />}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setInstallTarget(plugin);
+                                setInstallOpen(true);
+                              }}
+                            >
+                              {tExt('pages.server.plugins.actions.install', {})}
+                            </Button>
+                          </ServerCan>
+                        )}
+                      </Group>
+                    </Card>
+                  );
+                })}
+              </SimpleGrid>
+            </Stack>
+          </Card>
+        )}
+
         {unsupportedLoader ? (
           <Alert
             color='yellow'
@@ -293,7 +396,13 @@ export default function BrowsePage() {
                 ? tExt('pages.server.plugins.browse.unsupported.curseforge', {
                     loader: loaderLabel(unsupportedLoader),
                   })
-                : tExt('pages.server.plugins.browse.unsupported.hangar', { loader: loaderLabel(unsupportedLoader) })}
+                : source === 'spiget'
+                  ? tExt('pages.server.plugins.browse.unsupported.spiget', {
+                      loader: loaderLabel(unsupportedLoader),
+                    })
+                  : tExt('pages.server.plugins.browse.unsupported.hangar', {
+                      loader: loaderLabel(unsupportedLoader),
+                    })}
             </Text>
           </Alert>
         ) : results.error ? (
@@ -333,6 +442,7 @@ export default function BrowsePage() {
                   key={`${plugin.source}-${plugin.id}`}
                   plugin={plugin}
                   installed={byProject.get(projectKey(plugin.source, plugin.id)) ?? null}
+                  blocked={isProjectBlocked(blockedProjects, plugin)}
                   onOpen={() => navigate(pluginDetailsUrl(server.uuidShort, plugin.source, plugin.id))}
                   onInstall={() => {
                     setInstallTarget(plugin);
@@ -355,10 +465,12 @@ export default function BrowsePage() {
           source: installTarget?.source ?? source,
           id: installTarget?.id ?? '',
           slug: installTarget?.slug ?? '',
+          author: installTarget?.author,
           title: installTarget?.title ?? '',
           iconUrl: installTarget?.iconUrl ?? null,
         }}
         installed={installTarget ? (byProject.get(projectKey(installTarget.source, installTarget.id)) ?? null) : null}
+        onInstalled={() => markRestartNeeded(server.uuid)}
       />
     </PluginsLayout>
   );

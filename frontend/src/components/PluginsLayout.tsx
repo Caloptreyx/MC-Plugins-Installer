@@ -11,6 +11,7 @@ import { pluginsUrl } from '../lib/routes.ts';
 import { useExtTranslations } from '../translations.ts';
 import DetectionAlert from './DetectionAlert.tsx';
 import DetectionBadges from './DetectionBadges.tsx';
+import RestartBanner from './RestartBanner.tsx';
 import UnsupportedServer from './UnsupportedServer.tsx';
 
 type PluginsTab = 'browse' | 'installed';
@@ -41,6 +42,7 @@ export default function PluginsLayout({ tab, children }: { tab: PluginsTab; chil
       ) : (
         <>
           <DetectionAlert />
+          <RestartBanner />
 
           <Tabs
             value={tab}

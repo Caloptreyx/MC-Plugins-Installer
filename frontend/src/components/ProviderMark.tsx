@@ -5,6 +5,7 @@ const sourceColors: Record<PluginSource, string> = {
   modrinth: '#1bd96a',
   curseforge: '#f16436',
   hangar: '#004ee9',
+  spiget: '#ed8106',
 };
 
 /** A dot in the platform's brand color. */
