@@ -1,7 +1,8 @@
 import type { InstalledPlugin } from './plugins.ts';
-import { fileAvailability, fileFor, type PluginSource, type PluginVersion } from './catalog.ts';
+import { fileAvailability, fileFor, type PluginSource, type PluginVersion, projectKey } from './catalog.ts';
 import { compatibleLoaders } from './loaders.ts';
 import { latestVersions } from './modrinth.ts';
+import { isPluginPinned } from './stateFormat.ts';
 import { isNewer, newestCandidate, type UpdateTarget } from './updates-core.ts';
 
 export type { UpdateTarget } from './updates-core.ts';
@@ -13,15 +14,24 @@ export interface UpdateCheckResult {
 }
 
 /**
- * Newer versions of identified plugins, keyed by file name: Modrinth through its update lookup by SHA-1, CurseForge
- * from the fingerprint match's latest files, Hangar from the project's versions. A provider outage does not abort
- * checks for the other providers.
+ * Newer versions of identified, unpinned plugins, keyed by file name: Modrinth through its update lookup by SHA-1,
+ * CurseForge from the fingerprint match's latest files, Hangar and Spiget from the project's versions. A provider
+ * outage does not abort checks for the other providers.
  */
-export async function findUpdates(plugins: InstalledPlugin[], target: UpdateTarget): Promise<UpdateCheckResult> {
+export async function findUpdates(
+  plugins: InstalledPlugin[],
+  target: UpdateTarget,
+  pinned: readonly string[] = [],
+): Promise<UpdateCheckResult> {
   const updates = new Map<string, PluginVersion>();
   const failedSources: PluginSource[] = [];
 
-  const modrinth = plugins.filter((plugin) => plugin.version?.source === 'modrinth' && plugin.sha1);
+  const eligible = plugins.filter((plugin) => {
+    const key = plugin.project ? projectKey(plugin.project.source, plugin.project.id) : null;
+    return !isPluginPinned(pinned, plugin.jarName, key);
+  });
+
+  const modrinth = eligible.filter((plugin) => plugin.version?.source === 'modrinth' && plugin.sha1);
   if (modrinth.length > 0) {
     try {
       const latest = await latestVersions(
@@ -45,13 +55,13 @@ export async function findUpdates(plugins: InstalledPlugin[], target: UpdateTarg
     }
   }
 
-  for (const plugin of plugins) {
+  for (const plugin of eligible) {
     if (!plugin.latestFiles) continue;
     const source = plugin.version?.source ?? plugin.project?.source;
     if (!source || source === 'modrinth') continue;
-    // Hangar plugins whose installed version is older than the newest 250 versions have `plugin.version === null`
+    // Hangar/Spiget plugins whose installed version is older than the fetched window have `plugin.version === null`
     // while `plugin.record` still holds the installed version id.
-    if (!plugin.version && !(source === 'hangar' && plugin.record)) continue;
+    if (!plugin.version && !((source === 'hangar' || source === 'spiget') && plugin.record)) continue;
     const candidate = newestCandidate(plugin.version, plugin.latestFiles, target, plugin.record?.version);
     if (candidate) updates.set(plugin.fileName, candidate);
   }

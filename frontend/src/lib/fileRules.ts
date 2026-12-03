@@ -9,6 +9,7 @@ const DOWNLOAD_HOSTS: Record<PluginSource, string[]> = {
   modrinth: ['cdn.modrinth.com'],
   curseforge: ['edge.forgecdn.net', 'mediafilez.forgecdn.net'],
   hangar: ['hangarcdn.papermc.io'],
+  spiget: ['cdn.spiget.org', 'api.spiget.org'],
 };
 
 export function isAllowedDownload(source: PluginSource, url: string): boolean {

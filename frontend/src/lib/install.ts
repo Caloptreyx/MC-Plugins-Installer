@@ -8,15 +8,16 @@ import { fileFor, type PluginVersion, type VersionFile } from './catalog.ts';
 import { DISABLED_SUFFIX, isAllowedDownload, isValidJarName, temporaryUploadName } from './fileRules.ts';
 import { deleteInPlugins, type InstalledPlugin, PLUGINS_DIRECTORY, renameInPlugins } from './plugins.ts';
 import { listDirectory } from './serverFiles.ts';
-import { forgetInstalled, updateInstalled } from './stateFile.ts';
+import { forgetInstalled, replacePinnedJar, updateInstalled } from './stateFile.ts';
 
 // Installs run in the browser through the panel's own file routes (pull, rename, delete, upload); after every pull or
-// upload this extension's backend fingerprints the new file and the install is undone when it doesn't match.
+// upload this extension's backend verifies the new file (strict checksum for Modrinth/CurseForge/Hangar, or ZIP/JAR
+// header check for SpigotMC) and undoes the install when verification fails.
 
 export type InstallErrorKind =
   /** The version has no jar for this platform. */
   | 'noFile'
-  /** No direct download (CurseForge "Manual download", Hangar "External download"). */
+  /** No direct download (CurseForge "Manual download", Hangar/SpigotMC "External download"). */
   | 'notDownloadable'
   /** The file name or download host is not allowed. */
   | 'unsafeFile'
@@ -24,7 +25,7 @@ export type InstallErrorKind =
   | 'noChecksum'
   /** Another file already has the target name. */
   | 'exists'
-  /** The downloaded file doesn't match the published checksum; it was removed again. */
+  /** The downloaded file failed verification (checksum mismatch or invalid jar); it was removed again. */
   | 'mismatch'
   /** Like `mismatch`, but the bad file could not be removed. */
   | 'mismatchLeft'
@@ -55,28 +56,36 @@ export class InstallError extends Error {
   }
 }
 
-interface ExpectedHash {
-  algorithm: 'sha1' | 'sha256' | 'sha512' | 'curseforge';
-  value: string;
+type VerificationSpec =
+  | { algorithm: 'sha1' | 'sha256' | 'sha512' | 'curseforge'; value: string }
+  | { algorithm: 'jar'; value?: undefined };
+
+interface VerifyResult {
+  matches: boolean;
+  sha256: string | null;
 }
 
-/** The strongest checksum the source publishes: Modrinth SHA-512 (else SHA-1), CurseForge fingerprint (else SHA-1), Hangar SHA-256. */
-function expectedHash(file: VersionFile): ExpectedHash | null {
+/** The strongest verification supported for `file`: strict checksum when published, or `jar` magic check for Spiget. */
+function verificationSpec(source: PluginVersion['source'], file: VersionFile): VerificationSpec | null {
   if (file.hashes.sha512) return { algorithm: 'sha512', value: file.hashes.sha512 };
   if (file.hashes.sha256) return { algorithm: 'sha256', value: file.hashes.sha256 };
   if (file.fingerprint) return { algorithm: 'curseforge', value: file.fingerprint };
   if (file.hashes.sha1) return { algorithm: 'sha1', value: file.hashes.sha1 };
+  if (source === 'spiget') return { algorithm: 'jar' };
   return null;
 }
 
-/** Asks this extension's backend whether `fileName` in `plugins/` has the expected checksum. */
-async function verifyFile(uuid: string, fileName: string, expected: ExpectedHash): Promise<boolean> {
+/** Asks this extension's backend whether `fileName` in `plugins/` passes checksum or JAR verification. */
+async function verifyFile(uuid: string, fileName: string, spec: VerificationSpec): Promise<VerifyResult> {
   const { data } = await axiosInstance.post(`/api/client/servers/${uuid}/mcplugins/verify`, {
     file: fileName,
-    algorithm: expected.algorithm,
-    expected: expected.value,
+    algorithm: spec.algorithm,
+    expected: spec.value,
   });
-  return data.matches === true;
+  return {
+    matches: data.matches === true,
+    sha256: typeof data.sha256 === 'string' ? data.sha256.toLowerCase() : null,
+  };
 }
 
 function rateLimitSeconds(error: unknown): number | null {
@@ -169,26 +178,32 @@ function targetName(file: VersionFile, replacing: InstalledPlugin | null) {
   return replacing && !replacing.enabled ? `${file.filename}${DISABLED_SUFFIX}` : file.filename;
 }
 
-/** After a Hangar install (or replacing a Hangar plugin), atomically update the install records. */
-async function rememberHangar(
+/** After a Hangar or Spiget install (or replacing one), atomically update install records & keep pins aligned. */
+async function rememberRecordedInstall(
   uuid: string,
   version: PluginVersion,
   file: VersionFile,
   replacing: InstalledPlugin | null,
+  verifiedSha256: string | null,
 ) {
   try {
     const remove = replacing?.record ? [replacing.record.file] : [];
+    const sha256 = file.hashes.sha256 ?? verifiedSha256;
     const add =
-      version.source === 'hangar' && file.hashes.sha256
+      (version.source === 'hangar' || version.source === 'spiget') && sha256
         ? {
+            ...(version.source === 'spiget' ? { source: 'spiget' as const } : {}),
             file: file.filename,
-            sha256: file.hashes.sha256,
+            sha256,
             project: version.projectId,
             version: version.id,
           }
         : null;
     if (remove.length > 0 || add) {
       await updateInstalled(uuid, { remove, add });
+    }
+    if (replacing && replacing.jarName.toLowerCase() !== file.filename.toLowerCase()) {
+      await replacePinnedJar(uuid, replacing.jarName, file.filename);
     }
   } catch {
     // Without the record the jar still works; it just shows as unidentified.
@@ -220,35 +235,37 @@ export async function installPluginVersion(
   replacing: InstalledPlugin | null,
 ): Promise<string> {
   const file = installableFile(version, loader);
-  const expected = expectedHash(file);
-  if (!expected) throw new InstallError('noChecksum', file.filename);
+  const spec = verificationSpec(version.source, file);
+  if (!spec) throw new InstallError('noChecksum', file.filename);
   const url = file.url!;
 
   const existing = await ensurePluginsDirectory(uuid);
   const target = targetName(file, replacing);
+  let verifiedSha256: string | null = null;
 
   try {
     await placeSafely(uuid, target, replacing, existing, async (name) => {
       await pull(uuid, url, name);
-      let matches: boolean;
+      let result: VerifyResult;
       try {
-        matches = await verifyFile(uuid, name, expected);
+        result = await verifyFile(uuid, name, spec);
       } catch (error) {
         await discard(uuid, name);
         throw asRateLimit(error);
       }
-      if (!matches) {
+      if (!result.matches) {
         throw new InstallError((await discard(uuid, name)) ? 'mismatch' : 'mismatchLeft', name);
       }
+      verifiedSha256 = result.sha256;
     });
   } catch (error) {
     if (isPartialInstallError(error)) {
-      await rememberHangar(uuid, version, file, replacing);
+      await rememberRecordedInstall(uuid, version, file, replacing, verifiedSha256);
     }
     throw error;
   }
 
-  await rememberHangar(uuid, version, file, replacing);
+  await rememberRecordedInstall(uuid, version, file, replacing, verifiedSha256);
   return target;
 }
 
@@ -264,12 +281,12 @@ export async function installUploadedJar(
 ): Promise<string> {
   const file = version.file;
   if (!file || !isValidJarName(file.filename)) throw new InstallError('noFile');
-  const expected: ExpectedHash | null = file.fingerprint
+  const spec: VerificationSpec | null = file.fingerprint
     ? { algorithm: 'curseforge', value: file.fingerprint }
     : file.hashes.sha1
       ? { algorithm: 'sha1', value: file.hashes.sha1 }
       : null;
-  if (!expected) throw new InstallError('noChecksum', file.filename);
+  if (!spec) throw new InstallError('noChecksum', file.filename);
 
   const existing = await ensurePluginsDirectory(uuid);
   const temporary = temporaryUploadName();
@@ -279,14 +296,14 @@ export async function installUploadedJar(
   form.append('files', upload, temporary);
   await axiosInstance.post(url, form, { headers: { 'Content-Type': 'multipart/form-data' } });
 
-  let matches: boolean;
+  let result: VerifyResult;
   try {
-    matches = await verifyFile(uuid, temporary, expected);
+    result = await verifyFile(uuid, temporary, spec);
   } catch (error) {
     await discard(uuid, temporary);
     throw asRateLimit(error);
   }
-  if (!matches) {
+  if (!result.matches) {
     await discard(uuid, temporary);
     throw new InstallError('uploadMismatch', upload.name);
   }
@@ -294,6 +311,9 @@ export async function installUploadedJar(
   const cleanupReplacedRecord = async () => {
     if (replacing?.record) {
       await forgetInstalled(uuid, [replacing.record.file]).catch(() => undefined);
+    }
+    if (replacing && replacing.jarName.toLowerCase() !== file.filename.toLowerCase()) {
+      await replacePinnedJar(uuid, replacing.jarName, file.filename).catch(() => undefined);
     }
   };
 
@@ -310,4 +330,46 @@ export async function installUploadedJar(
   }
   await cleanupReplacedRecord();
   return target;
+}
+
+export interface JarUploadResult {
+  uploaded: string[];
+  invalid: string[];
+  failed: { file: string; error: unknown }[];
+}
+
+/**
+ * Validates and uploads one or more `.jar` files directly into `/plugins` via Wings upload URL.
+ * Invalid filenames are rejected client-side via `isValidJarName`.
+ */
+export async function uploadPluginJars(uuid: string, files: readonly File[]): Promise<JarUploadResult> {
+  const uploaded: string[] = [];
+  const invalid: string[] = [];
+  const failed: { file: string; error: unknown }[] = [];
+
+  const validFiles: File[] = [];
+  for (const file of files) {
+    if (!isValidJarName(file.name)) {
+      invalid.push(file.name);
+    } else {
+      validFiles.push(file);
+    }
+  }
+  if (validFiles.length === 0) return { uploaded, invalid, failed };
+
+  await ensurePluginsDirectory(uuid);
+  const { url } = await getFileUploadUrl(uuid, PLUGINS_DIRECTORY);
+
+  for (const file of validFiles) {
+    try {
+      const form = new FormData();
+      form.append('files', file, file.name);
+      await axiosInstance.post(url, form, { headers: { 'Content-Type': 'multipart/form-data' } });
+      uploaded.push(file.name);
+    } catch (error) {
+      failed.push({ file: file.name, error });
+    }
+  }
+
+  return { uploaded, invalid, failed };
 }

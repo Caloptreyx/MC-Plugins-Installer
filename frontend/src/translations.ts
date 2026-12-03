@@ -9,7 +9,7 @@ const translations = defineTranslations({
         notConfigured: 'Not configured',
         noRead: 'You do not have permission to view the plugin installer settings.',
         description:
-          "Plugins from Modrinth and Hangar are always available. To also offer CurseForge's Bukkit plugins, enter a CurseForge API key from the {console}. The key is stored encrypted and is never sent to users.",
+          "Plugins from Modrinth, Hangar and SpigotMC are always available. To also offer CurseForge's Bukkit plugins, enter a CurseForge API key from the {console}. The key is stored encrypted and is never sent to users.",
         console: 'CurseForge for Studios console',
         key: 'API key',
         replaceKey: 'Replace API key',
@@ -25,6 +25,23 @@ const translations = defineTranslations({
           removed: 'CurseForge API key removed.',
         },
       },
+      policies: {
+        title: 'Plugin policies',
+        description:
+          'Block specific plugins from being installed or highlight recommended starter plugins on the Browse page. Use source:id format (for example modrinth:worldedit, curseforge:31043, hangar:ViaVersion/ViaVersion, or spiget:34315).',
+        blockedLabel: 'Blocked plugins',
+        blockedDescription: 'Users cannot install these plugins from Browse, Details, or as automatic dependencies.',
+        blockedPlaceholder: 'e.g. modrinth:worldedit',
+        recommendedLabel: 'Recommended plugins',
+        recommendedDescription:
+          'Shown as a quick-install strip at the top of the Browse page when no search or filters are active.',
+        recommendedPlaceholder: 'e.g. modrinth:luckperms',
+        invalidHint: 'Entries highlighted in red must use source:id format (modrinth, curseforge, hangar, or spiget).',
+        save: 'Save policies',
+        toast: {
+          saved: 'Plugin policies saved.',
+        },
+      },
     },
     pages: {
       server: {
@@ -38,6 +55,8 @@ const translations = defineTranslations({
           status: {
             installed: 'Installed',
             disabled: 'Disabled',
+            pinned: 'Pinned',
+            blocked: 'Blocked by administrator',
           },
           channel: {
             release: 'Release',
@@ -60,6 +79,24 @@ const translations = defineTranslations({
             browse: 'Browse plugins',
             cancel: 'Cancel',
             close: 'Close',
+            restartServer: 'Restart server',
+            pinVersion: 'Pin version',
+            unpinVersion: 'Unpin',
+            openConfig: 'Open config',
+            viewChangelog: 'View changelog',
+            uploadJar: 'Upload .jar',
+            moreActions: 'More actions',
+          },
+          restart: {
+            hint: 'Restart the server to apply plugin changes.',
+            sent: 'Restart signal sent to the server.',
+          },
+          changelog: {
+            title: '{plugin} — {version}',
+            published: 'Published',
+            majorJump: 'Major update',
+            majorJumpHint: 'This update crosses a major version boundary and may include breaking changes.',
+            empty: 'No changelog was provided for this version.',
           },
           common: {
             anyLoader: 'Any loader',
@@ -72,6 +109,7 @@ const translations = defineTranslations({
               modrinth: '{count} followers',
               curseforge: '{count} likes',
               hangar: '{count} stars',
+              spiget: '{count} likes',
             },
           },
           hangarCategories: {
@@ -98,6 +136,7 @@ const translations = defineTranslations({
             clearFilters: 'Clear filters',
             curseforgeDisabled: 'An administrator has not set up CurseForge.',
             total: '{count} plugins',
+            recommendedTitle: 'Recommended by your administrator',
             sort: {
               relevance: 'Relevance',
               downloads: 'Downloads',
@@ -105,6 +144,7 @@ const translations = defineTranslations({
                 modrinth: 'Followers',
                 curseforge: 'Rating',
                 hangar: 'Stars',
+                spiget: 'Likes',
               },
               newest: 'Newest',
               updated: 'Recently updated',
@@ -115,6 +155,8 @@ const translations = defineTranslations({
                 'CurseForge only lists Bukkit plugins, which do not run on {loader}. Browse Modrinth or Hangar instead, or pick a Bukkit-based loader (Paper, Purpur, Spigot or Bukkit).',
               hangar:
                 'Hangar only has downloads for Paper, Velocity and Waterfall, none of which run on {loader}. Browse Modrinth or CurseForge instead.',
+              spiget:
+                'SpigotMC targets Bukkit, Spigot, Paper, Folia and BungeeCord/Waterfall plugins, which do not run on {loader}. Browse Modrinth or Hangar instead.',
             },
             empty: {
               title: 'No plugins found',
@@ -131,6 +173,7 @@ const translations = defineTranslations({
               modrinth: 'Followers',
               curseforge: 'Likes',
               hangar: 'Stars',
+              spiget: 'Likes',
             },
             updated: 'Updated',
             license: 'License',
@@ -140,6 +183,7 @@ const translations = defineTranslations({
               wiki: 'Wiki',
               discord: 'Discord',
             },
+            blockedAlert: 'This plugin has been blocked by an administrator and cannot be installed on this server.',
             installedVersion: 'Version {version} is installed on this server.',
             installedVersionDisabled: 'Version {version} is installed on this server, but disabled.',
             installedUnknown: 'This plugin is installed on this server.',
@@ -178,10 +222,13 @@ const translations = defineTranslations({
             noVersions: 'No version for this loader and Minecraft version.',
             fileHint:
               '{file} ({size}) is downloaded into the plugins folder and checked against its published checksum.',
+            fileHintJarCheck:
+              '{file} ({size}) is downloaded from Spiget CDN into the plugins folder and verified as a valid JAR archive.',
             replaces: 'It replaces {file}.',
             replacesDisabled: 'It replaces {file} and stays disabled.',
             restartHint: 'Restart the server afterwards to load it.',
             blocked: {
+              adminBlocked: 'This plugin is blocked by an administrator.',
               noCreate: 'You do not have permission to create files on this server.',
               noDelete: 'Replacing a plugin requires permission to delete files on this server.',
               noUpdate: 'Replacing a jar with the same name requires permission to rename files on this server.',
@@ -189,7 +236,7 @@ const translations = defineTranslations({
               alreadyInstalled: 'This version is already installed.',
               wrongPlatform: 'This version is built for {platforms}, but this server runs {server}.',
               noFile: 'This version has no jar for this platform.',
-              external: 'This version is hosted outside Hangar (external download) and cannot be installed from here.',
+              external: 'This version is hosted externally and cannot be installed directly from here.',
             },
             warning: {
               gameVersion: 'This server runs Minecraft {version}, which this version does not list as supported.',
@@ -231,6 +278,7 @@ const translations = defineTranslations({
               enabled: 'Enabled',
               disabled: 'Disabled',
               updates: 'Updates ({count})',
+              issues: 'Issues ({count})',
             },
             preReleaseUpdates: 'Include beta and alpha updates',
             counts: '{total} installed · {enabled} enabled · {disabled} disabled',
@@ -254,14 +302,41 @@ const translations = defineTranslations({
               enabled: 'Enabled',
             },
             unknown: 'Unknown',
-            unknownHint: 'This jar was not found on Modrinth or Hangar, so it cannot switch versions.',
+            unknownHint: 'This jar was not found on Modrinth, Hangar or SpigotMC, so it cannot switch versions.',
             unknownHintCurseforge:
-              'This jar was not found on Modrinth, CurseForge or Hangar, so it cannot switch versions.',
+              'This jar was not found on Modrinth, CurseForge, Hangar or SpigotMC, so it cannot switch versions.',
             wrongPlatform: 'Wrong platform',
             wrongPlatformHint: 'This jar is built for {platforms}, but this server runs {server}. It may not load.',
             duplicate: 'Installed twice',
             duplicateHint:
               'This plugin is installed twice: Bukkit refuses to load both. Disable or delete one of the copies.',
+            pinnedHint: 'Pinned: updates are ignored until unpinned.',
+            missingDeps: 'Missing deps ({count})',
+            missingDepsTitle: 'Missing required dependencies',
+            missingDepDisabled: 'Installed, disabled',
+            missingDepEnable: 'Enable',
+            missingDepExternal: 'External',
+            bulk: {
+              selected: '{count} selected',
+              enable: 'Enable',
+              disable: 'Disable',
+              delete: 'Delete',
+              clear: 'Clear selection',
+              progress: 'Processing {done} / {total}…',
+              deleteTitle: 'Delete selected plugins',
+              deleteContent:
+                'Delete {count} selected plugin jar(s) from the plugins folder? Configuration folders are kept.',
+              toastDone: '{count} plugin(s) updated. Restart the server to apply changes.',
+              toastPartial: '{succeeded} succeeded, {failed} failed.',
+            },
+            upload: {
+              dropTitle: 'Drop .jar files to upload to /plugins',
+              dropHint: 'Uploaded plugin jars are automatically identified after upload.',
+              uploading: 'Uploading…',
+              toastUploaded: 'Uploaded {count} plugin jar(s). Restart the server to load them.',
+              toastInvalid: 'Skipped invalid file(s): {files}',
+              toastFailed: 'Failed to upload: {files}',
+            },
             empty: {
               title: 'No plugins installed',
               description: 'The plugins folder of this server has no plugin jars yet.',
@@ -278,6 +353,8 @@ const translations = defineTranslations({
               enabled: '{plugin} enabled. Restart the server to apply the change.',
               disabled: '{plugin} disabled. Restart the server to apply the change.',
               deleted: '{plugin} deleted. Restart the server to apply the change.',
+              pinned: '{plugin} pinned — updates will be ignored.',
+              unpinned: '{plugin} unpinned — updates will be shown again.',
             },
           },
           updateAll: {
@@ -289,6 +366,10 @@ const translations = defineTranslations({
             failed: 'Failed',
             noUpdatePermission: 'Needs rename permission',
             start: 'Update {count}',
+            createBackup: 'Create backup before updating',
+            createBackupDescription: 'Creates a server backup named "Before plugin updates" before modifying any jars.',
+            creatingBackup: 'Creating backup…',
+            backupFailed: 'Backup failed — plugin updates were aborted: {error}',
           },
           errors: {
             noFile: 'This version has no jar for this platform.',
@@ -296,9 +377,9 @@ const translations = defineTranslations({
             unsafeFile: '{file} has a file name or download location that is not allowed.',
             noChecksum: 'The source publishes no checksum for {file}, so the download could not be verified.',
             exists: 'A file named {file} already exists in the plugins folder.',
-            mismatch: "The downloaded {file} didn't match its published checksum and was removed again.",
+            mismatch: "The downloaded {file} didn't pass verification and was removed again.",
             mismatchLeft:
-              "The downloaded {file} didn't match its published checksum and could not be removed. Delete it before restarting the server.",
+              "The downloaded {file} didn't pass verification and could not be removed. Delete it before restarting the server.",
             uploadMismatch: "This isn't the file from CurseForge. It was removed again.",
             rateLimited: 'The panel allows only a few downloads per minute. Try again in {seconds} seconds.',
             oldNotRemoved:

@@ -5,9 +5,11 @@ import saveFileContent from '@/api/server/files/saveFileContent.ts';
 import statFiles from '@/api/server/files/statFiles.ts';
 import {
   applyInstalledChange,
+  applyPinnedChange,
   EMPTY_STATE,
   type InstalledRecord,
   parseStateFile,
+  renamePinnedEntry,
   serializeStateFile,
   STATE_FILE_MAX_BYTES,
   STATE_FILE_NAME,
@@ -78,7 +80,7 @@ async function writeStateFile(uuid: string, state: StateFile) {
   }
 }
 
-/** Saves (or with `null` clears) the manual server software override, keeping the install records. */
+/** Saves (or with `null` clears) the manual server software override, keeping install records and pins. */
 export function saveOverride(uuid: string, override: SoftwareOverride | null) {
   return serializeWrite(uuid, async () => {
     const { state } = await readStateFile(uuid);
@@ -91,7 +93,7 @@ export function saveOverride(uuid: string, override: SoftwareOverride | null) {
 }
 
 /**
- * Atomically removes and/or records Hangar install entries in one serialized read-modify-write.
+ * Atomically removes and/or records Hangar/Spiget install entries in one serialized read-modify-write.
  * Refuses to overwrite a corrupt or oversized state file so automatic background writes never discard user data.
  */
 export function updateInstalled(uuid: string, change: { remove?: readonly string[]; add?: InstalledRecord | null }) {
@@ -103,6 +105,7 @@ export function updateInstalled(uuid: string, change: { remove?: readonly string
       installed.length === state.installed.length &&
       installed.every(
         (entry, index) =>
+          (entry.source ?? 'hangar') === (state.installed[index]?.source ?? 'hangar') &&
           entry.file === state.installed[index]?.file &&
           entry.sha256 === state.installed[index]?.sha256 &&
           entry.project === state.installed[index]?.project &&
@@ -112,7 +115,7 @@ export function updateInstalled(uuid: string, change: { remove?: readonly string
   });
 }
 
-/** Remembers a Hangar install (replacing any record for the same jar name, case-insensitively). */
+/** Remembers a Hangar or Spiget install (replacing any record for the same jar name, case-insensitively). */
 export function recordInstalled(uuid: string, record: InstalledRecord) {
   return updateInstalled(uuid, { add: record });
 }
@@ -121,4 +124,28 @@ export function recordInstalled(uuid: string, record: InstalledRecord) {
 export function forgetInstalled(uuid: string, files: string[]) {
   if (files.length === 0) return Promise.resolve();
   return updateInstalled(uuid, { remove: files });
+}
+
+/** Pins or unpins a plugin jar (or `source:id` key) in `.mc-plugins-installer.json`. */
+export function setPluginPinned(uuid: string, entry: string, pin: boolean) {
+  return serializeWrite(uuid, async () => {
+    const { state, problem } = await readStateFile(uuid);
+    if (problem !== null) return;
+    const pinned = applyPinnedChange(state.pinned, entry, pin);
+    const unchanged =
+      pinned.length === state.pinned.length && pinned.every((item, index) => item === state.pinned[index]);
+    if (!unchanged) await writeStateFile(uuid, { ...state, pinned });
+  });
+}
+
+/** Updates a pinned jar filename when a pinned plugin is manually switched to a differently-named jar. */
+export function replacePinnedJar(uuid: string, oldJarName: string, newJarName: string) {
+  return serializeWrite(uuid, async () => {
+    const { state, problem } = await readStateFile(uuid);
+    if (problem !== null) return;
+    const pinned = renamePinnedEntry(state.pinned, oldJarName, newJarName);
+    const unchanged =
+      pinned.length === state.pinned.length && pinned.every((item, index) => item === state.pinned[index]);
+    if (!unchanged) await writeStateFile(uuid, { ...state, pinned });
+  });
 }

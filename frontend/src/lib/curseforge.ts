@@ -98,10 +98,36 @@ function toVersion(version: z.infer<typeof versionSchema>): PluginVersion {
   };
 }
 
+export interface ServerPluginConfig {
+  curseforge: boolean;
+  blockedProjects: string[];
+  recommendedProjects: string[];
+}
+
+const configSchema = z.object({
+  curseforge: z.boolean(),
+  blockedProjects: z.array(z.string()).default([]),
+  recommendedProjects: z.array(z.string()).default([]),
+});
+
+/** Extension runtime status and read-only admin policy for server users. */
+export async function getServerPluginConfig(serverUuid: string): Promise<ServerPluginConfig> {
+  const { data } = await axiosInstance.get(`${base(serverUuid)}/status`);
+  return parseFromApi(configSchema, data);
+}
+
 /** Whether an administrator configured CurseForge. */
 export async function getStatus(serverUuid: string): Promise<boolean> {
-  const { data } = await axiosInstance.get(`${base(serverUuid)}/status`);
-  return data.curseforge === true;
+  const config = await getServerPluginConfig(serverUuid);
+  return config.curseforge;
+}
+
+/** HTML changelog for a single CurseForge file. */
+export async function getFileChangelog(serverUuid: string, projectId: string, fileId: string): Promise<string> {
+  const { data } = await axiosInstance.get(
+    `${base(serverUuid)}/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(fileId)}/changelog`,
+  );
+  return typeof data.changelog === 'string' ? data.changelog : '';
 }
 
 export async function searchPlugins(serverUuid: string, params: SearchParams): Promise<Pagination<PluginSummary>> {

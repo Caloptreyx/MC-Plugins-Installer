@@ -1,4 +1,4 @@
-/* Plugin descriptions come from Modrinth / CurseForge and embed wide images. */
+/* Plugin descriptions come from Modrinth / CurseForge / SpigotMC and embed wide images. */
 .mcpi-rich-text {
   overflow-wrap: anywhere;
 }
@@ -14,4 +14,24 @@
 
 .mcpi-link:hover {
   text-decoration: underline;
+}
+
+.mcpi-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(2px);
+  pointer-events: none;
+}
+
+.mcpi-drop-box {
+  border: 2px dashed var(--mantine-color-blue-4);
+  border-radius: var(--mantine-radius-lg);
+  background: var(--mantine-color-body);
+  padding: 2rem 3rem;
+  text-align: center;
 }

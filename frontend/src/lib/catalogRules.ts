@@ -1,19 +1,20 @@
 // Pure module (no panel imports): also loaded by the node tests in tests/.
 import { isProxyLoader, type PluginLoader, runsOn } from './loaders.ts';
 
-/** Where a plugin is published. Modrinth and Hangar are always available; CurseForge needs an admin-set API key. */
-export type PluginSource = 'modrinth' | 'curseforge' | 'hangar';
+/** Where a plugin is published. Modrinth, Hangar and SpigotMC are always available; CurseForge needs an admin-set API key. */
+export type PluginSource = 'modrinth' | 'curseforge' | 'hangar' | 'spiget';
 
-export const PLUGIN_SOURCES: PluginSource[] = ['modrinth', 'curseforge', 'hangar'];
+export const PLUGIN_SOURCES: PluginSource[] = ['modrinth', 'curseforge', 'hangar', 'spiget'];
 
 export const SOURCE_LABELS: Record<PluginSource, string> = {
   modrinth: 'Modrinth',
   curseforge: 'CurseForge',
   hangar: 'Hangar',
+  spiget: 'SpigotMC',
 };
 
 export const isPluginSource = (value: string | null | undefined): value is PluginSource =>
-  value === 'modrinth' || value === 'curseforge' || value === 'hangar';
+  value === 'modrinth' || value === 'curseforge' || value === 'hangar' || value === 'spiget';
 
 export type VersionChannel = 'release' | 'beta' | 'alpha';
 
@@ -28,7 +29,7 @@ export interface PluginSummary {
   author: string;
   iconUrl: string | null;
   downloads: number;
-  /** Modrinth followers, CurseForge thumbs-up or Hangar stars. */
+  /** Modrinth followers, CurseForge thumbs-up, Hangar stars or SpigotMC likes. */
   follows: number;
   /** Display names of content categories. */
   categories: string[];
@@ -43,7 +44,7 @@ export interface PluginSummary {
 
 export interface PluginProject extends PluginSummary {
   body: string;
-  /** Modrinth and Hangar write Markdown, CurseForge HTML. */
+  /** Modrinth and Hangar write Markdown, CurseForge and SpigotMC HTML. */
   bodyFormat: 'markdown' | 'html';
   license: string | null;
   links: { label: string; url: string }[];
@@ -58,7 +59,7 @@ export interface FileHashes {
 export interface VersionFile {
   /** Direct download from an allow-listed host; `null` when the file can't be installed from here. */
   url: string | null;
-  /** Hangar versions hosted elsewhere ("External download"): only a link for the user. */
+  /** Versions hosted elsewhere ("External download"): only a link for the user. */
   externalUrl: string | null;
   filename: string;
   size: number;
@@ -94,6 +95,9 @@ export interface PluginVersion {
   gameVersions: string[];
   downloads: number;
   published: string;
+  /** Release notes when already provided by the source (Modrinth, Hangar, Spiget); CurseForge loads on demand. */
+  changelog?: string | null;
+  changelogFormat?: 'markdown' | 'html';
   /** The jar this version installs (Hangar: the Paper one, else the first platform), `null` when it has none. */
   file: VersionFile | null;
   /** Hangar: one file per platform. */
@@ -138,6 +142,23 @@ export function hangarPlatformFor(loader: PluginLoader | null): HangarPlatform |
   }
 }
 
+/** Whether SpigotMC (Spiget) resources can target `loader` (Bukkit/Spigot/Paper/Folia/BungeeCord/Waterfall). */
+export function spigetSupportsLoader(loader: PluginLoader | null): boolean {
+  switch (loader) {
+    case null:
+    case 'paper':
+    case 'purpur':
+    case 'spigot':
+    case 'bukkit':
+    case 'folia':
+    case 'bungeecord':
+    case 'waterfall':
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** The file of `version` to install on a server running `loader`. */
 export function fileFor(version: PluginVersion, loader: PluginLoader | null): VersionFile | null {
   if (!version.platformFiles) return version.file;
@@ -156,6 +177,22 @@ export function fileAvailability(source: PluginSource, file: VersionFile | null)
   return source === 'curseforge' && file.fingerprint ? 'manual' : 'none';
 }
 
+/**
+ * Whether `supported` includes `targetVersion`. SpigotMC's `testedVersions` dropdown lists `major.minor` (e.g. `1.21`)
+ * rather than patch releases (`1.21.4`), so Spiget also matches the `major.minor` prefix and empty lists.
+ */
+export function matchesGameVersion(source: PluginSource, supported: readonly string[], targetVersion: string): boolean {
+  if (supported.includes(targetVersion)) return true;
+  if (source !== 'spiget') return false;
+  if (supported.length === 0) return true;
+  const parts = targetVersion.split('.');
+  if (parts.length >= 2) {
+    const majorMinor = `${parts[0]}.${parts[1]}`;
+    if (supported.includes(majorMinor)) return true;
+  }
+  return false;
+}
+
 /** Versions that run on `loader` (when known) and list `gameVersion` (when given and not a proxy). */
 export const compatibleVersions = (
   versions: PluginVersion[],
@@ -165,7 +202,9 @@ export const compatibleVersions = (
   versions.filter(
     (version) =>
       (!loader || runsOn(version.loaders, loader)) &&
-      (!gameVersion || (loader !== null && isProxyLoader(loader)) || version.gameVersions.includes(gameVersion)),
+      (!gameVersion ||
+        (loader !== null && isProxyLoader(loader)) ||
+        matchesGameVersion(version.source, version.gameVersions, gameVersion)),
   );
 
 /** The newest installable release among `candidates` (newest first), then the newest installable pre-release, then the newest. */
@@ -174,4 +213,24 @@ export function preferredVersion(candidates: PluginVersion[], loader: PluginLoad
     (version) => fileAvailability(version.source, fileFor(version, loader)) === 'download',
   );
   return installable.find((version) => version.channel === 'release') ?? installable[0] ?? candidates[0] ?? null;
+}
+
+/** Extracts the leading semantic major version number (e.g. `v2.1.0` -> 2, `worldedit-7.3.0` -> 7). */
+export function extractMajorVersion(version: string | null | undefined): number | null {
+  if (!version) return null;
+  const trimmed = version.trim();
+  const match = /(?:^|[^0-9])v?(\d+)\.\d+/.exec(trimmed);
+  if (!match) return null;
+  const major = Number.parseInt(match[1], 10);
+  return Number.isSafeInteger(major) ? major : null;
+}
+
+/** Whether updating from `fromVersion` to `toVersion` crosses a major version boundary (e.g. `1.x` -> `2.x`). */
+export function isMajorVersionJump(
+  fromVersion: string | null | undefined,
+  toVersion: string | null | undefined,
+): boolean {
+  const fromMajor = extractMajorVersion(fromVersion);
+  const toMajor = extractMajorVersion(toVersion);
+  return fromMajor !== null && toMajor !== null && toMajor > fromMajor;
 }

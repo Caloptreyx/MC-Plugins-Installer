@@ -70,6 +70,7 @@ interface Version {
   game_versions: string[];
   downloads: number;
   date_published: string;
+  changelog?: string | null;
   files: VersionFileData[];
   dependencies?: {
     project_id: string | null;
@@ -252,6 +253,8 @@ function mapVersion(version: Version, preferredSha1?: string): PluginVersion {
     gameVersions: newestFirst(version.game_versions),
     downloads: version.downloads,
     published: version.date_published,
+    changelog: version.changelog ?? null,
+    changelogFormat: 'markdown',
     file:
       file && isValidJarName(file.filename)
         ? {

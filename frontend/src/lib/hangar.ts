@@ -71,6 +71,7 @@ const versionSchema = z.object({
   gameVersions: z.array(z.string()),
   downloads: z.number(),
   published: z.string(),
+  changelog: z.string().nullable().optional(),
   files: z.array(
     z.object({
       platform: platformSchema,
@@ -118,6 +119,8 @@ function toVersion(version: z.infer<typeof versionSchema>): PluginVersion {
     gameVersions: version.gameVersions,
     downloads: version.downloads,
     published: version.published,
+    changelog: version.changelog ?? null,
+    changelogFormat: 'markdown',
     file: platformFiles.paper ?? version.files.map((file) => platformFiles[file.platform]).find(Boolean) ?? null,
     platformFiles,
     dependencies: version.dependencies.map((dependency) => ({

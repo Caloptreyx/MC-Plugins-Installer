@@ -10,7 +10,7 @@ import {
   projectKey,
   type VersionChannel,
 } from './catalog.ts';
-import { getStatus } from './curseforge.ts';
+import { getServerPluginConfig } from './curseforge.ts';
 import { detectServer } from './detect.ts';
 import { getReleaseGameVersions } from './modrinth.ts';
 import { type InstalledPlugin, loadInstalledPlugins } from './plugins.ts';
@@ -31,6 +31,13 @@ export const pluginQueryKeys = {
   search: (source: PluginSource, params: object) => [ROOT, source, 'search', params],
   project: (source: PluginSource, id: string) => [ROOT, source, 'project', id],
   versions: (source: PluginSource, id: string) => [ROOT, source, 'versions', id],
+  changelog: (source: PluginSource, projectId: string, versionId: string) => [
+    ROOT,
+    source,
+    'changelog',
+    projectId,
+    versionId,
+  ],
   categories: (source: PluginSource) => [ROOT, source, 'categories'],
   gameVersions: () => [ROOT, 'modrinth', 'game-versions'],
 };
@@ -47,15 +54,26 @@ export function useDetection() {
   });
 }
 
-/** Whether CurseForge is configured; treated as unavailable while unknown or on errors. */
-export function useCurseforgeEnabled() {
+/** Extension runtime status and read-only admin policy (CurseForge availability, blocked & recommended plugins). */
+export function usePluginConfig() {
   const uuid = useServerStore((state) => state.server.uuid);
   const query = useQuery({
     queryKey: pluginQueryKeys.curseforgeStatus(uuid),
-    queryFn: () => getStatus(uuid),
+    queryFn: () => getServerPluginConfig(uuid),
     staleTime: FIVE_MINUTES,
   });
-  return { enabled: query.data === true, isPending: query.isPending };
+  return {
+    curseforgeEnabled: query.data?.curseforge === true,
+    blockedProjects: query.data?.blockedProjects ?? [],
+    recommendedProjects: query.data?.recommendedProjects ?? [],
+    isPending: query.isPending,
+  };
+}
+
+/** Whether CurseForge is configured; treated as unavailable while unknown or on errors. */
+export function useCurseforgeEnabled() {
+  const config = usePluginConfig();
+  return { enabled: config.curseforgeEnabled, isPending: config.isPending };
 }
 
 export function useInstalledPlugins() {
@@ -89,17 +107,18 @@ export function useInstalledPlugins() {
   return { ...query, plugins: query.data?.plugins, byProject };
 }
 
-/** Newer versions of the installed plugins for the detected server, keyed by file name. */
+/** Newer versions of the installed (unpinned) plugins for the detected server, keyed by file name. */
 export function usePluginUpdates(channels: VersionChannel[]) {
   const uuid = useServerStore((state) => state.server.uuid);
   const installed = useInstalledPlugins();
   const detection = useDetection();
   const loader = detection.data?.loader ?? null;
   const gameVersion = detection.data?.versionApplicable ? (detection.data.minecraftVersion?.value ?? null) : null;
+  const pinned = installed.data?.pinned ?? [];
 
   return useQuery({
-    queryKey: [...pluginQueryKeys.updates(uuid), installed.dataUpdatedAt, loader, gameVersion, channels],
-    queryFn: () => findUpdates(installed.plugins ?? [], { loader: loader!, gameVersion, channels }),
+    queryKey: [...pluginQueryKeys.updates(uuid), installed.dataUpdatedAt, loader, gameVersion, channels, pinned],
+    queryFn: () => findUpdates(installed.plugins ?? [], { loader: loader!, gameVersion, channels }, pinned),
     enabled: !!installed.plugins && !!loader,
     staleTime: FIVE_MINUTES,
   });
