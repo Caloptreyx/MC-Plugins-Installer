@@ -238,6 +238,7 @@ describe('state file', () => {
       override: { software: 'folia', minecraftVersion: '1.21.4', loaderVersion: null },
       setAt: '2026-11-24T10:00:00.000Z',
       installed: [{ file: 'ViaVersion.jar', sha256: sha, project: '31', version: '34581' }],
+      pinned: [],
     });
     assert.ok(raw);
     const { state, problem } = parseStateFile(raw);
@@ -245,10 +246,11 @@ describe('state file', () => {
     assert.deepEqual(state.override, { software: 'folia', minecraftVersion: '1.21.4', loaderVersion: null });
     assert.equal(state.setAt, '2026-11-24T10:00:00.000Z');
     assert.equal(state.installed.length, 1);
+    assert.deepEqual(state.pinned, []);
   });
 
   it('serializes to nothing when there is nothing to keep', () => {
-    assert.equal(serializeStateFile({ override: null, setAt: null, installed: [] }), null);
+    assert.equal(serializeStateFile({ override: null, setAt: null, installed: [], pinned: [] }), null);
   });
 
   it('reports invalid overrides and drops broken records', () => {
