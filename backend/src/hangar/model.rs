@@ -132,6 +132,8 @@ pub struct Version {
     pub name: String,
     pub created_at: String,
     #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
     pub stats: VersionStats,
     pub channel: Option<Channel>,
     #[serde(default)]
@@ -258,6 +260,8 @@ pub struct HangarVersion {
     pub game_versions: Vec<String>,
     pub downloads: i64,
     pub published: String,
+    /// Markdown changelog (release notes), if provided by the author.
+    pub changelog: Option<String>,
     #[schema(inline)]
     pub files: Vec<HangarFile>,
     #[schema(inline)]
@@ -451,6 +455,7 @@ pub fn map_version(version: Version, project_id: &str, folia: bool) -> HangarVer
         ),
         downloads: version.stats.total_downloads,
         published: version.created_at,
+        changelog: non_empty(version.description),
         files,
         dependencies,
     }
@@ -499,6 +504,7 @@ mod tests {
             "projectId": 31,
             "name": "5.12.3-SNAPSHOT+1132",
             "createdAt": "2026-11-23T18:32:47.134084Z",
+            "description": "Fixed protocol edge case",
             "stats": {"totalDownloads": 12, "platformDownloads": {}},
             "channel": {"name": "Snapshot", "flags": []},
             "downloads": {
@@ -569,6 +575,7 @@ mod tests {
         assert_eq!(version.loaders, ["paper", "velocity", "waterfall", "folia"]);
         assert_eq!(version.game_versions, ["26.3", "1.21.11", "1.20"]);
         assert_eq!(version.downloads, 12);
+        assert_eq!(version.changelog.as_deref(), Some("Fixed protocol edge case"));
 
         let platforms: Vec<&str> = version.files.iter().map(|f| f.platform.as_str()).collect();
         assert_eq!(platforms, ["paper", "velocity", "waterfall"]);

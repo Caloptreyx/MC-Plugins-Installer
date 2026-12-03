@@ -129,6 +129,8 @@ mod get {
     #[derive(ToSchema, Serialize)]
     struct Response {
         plugins: Vec<InstalledFile>,
+        /// Subdirectory names in `plugins/`, used for "Open config folder" shortcuts.
+        directories: Vec<compact_str::CompactString>,
         /// Backups and temporary uploads left behind by an interrupted switch or upload.
         leftovers: Vec<compact_str::CompactString>,
         /// Whether hashes were computed (needs `files.read-content`).
@@ -171,6 +173,7 @@ mod get {
         if server.is_ignored(super::PLUGINS_DIRECTORY, true) {
             return ApiResponse::new_serialized(Response {
                 plugins: Vec::new(),
+                directories: Vec::new(),
                 leftovers: Vec::new(),
                 hashed,
             })
@@ -195,12 +198,18 @@ mod get {
         .unwrap_or_default();
 
         let mut plugins = Vec::new();
+        let mut directories = Vec::new();
         let mut leftovers = Vec::new();
         for entry in entries {
-            if !entry.file
-                || entry.directory
-                || server.is_ignored(plugin_path(&entry.name).as_str(), false)
-            {
+            if entry.directory {
+                if !entry.name.starts_with('.')
+                    && !server.is_ignored(plugin_path(&entry.name).as_str(), true)
+                {
+                    directories.push(entry.name);
+                }
+                continue;
+            }
+            if !entry.file || server.is_ignored(plugin_path(&entry.name).as_str(), false) {
                 continue;
             }
             if super::is_leftover(&entry.name) {
@@ -220,6 +229,7 @@ mod get {
         plugins.sort_by_cached_key(|plugin| {
             (super::sort_key(&plugin.file_name), plugin.file_name.clone())
         });
+        directories.sort_by_cached_key(|name| name.to_lowercase());
         leftovers.sort_by_cached_key(|name| name.to_lowercase());
 
         if hashed {
@@ -324,6 +334,7 @@ mod get {
 
         ApiResponse::new_serialized(Response {
             plugins,
+            directories,
             leftovers,
             hashed,
         })

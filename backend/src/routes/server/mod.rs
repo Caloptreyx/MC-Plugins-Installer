@@ -7,6 +7,7 @@ use utoipa_axum::router::OpenApiRouter;
 mod curseforge;
 mod hangar;
 mod plugins;
+mod spiget;
 mod verify;
 
 /// Browsing sources and listing plugins needs no more than seeing the file list.
@@ -34,6 +35,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
     OpenApiRouter::new()
         .nest("/curseforge", curseforge::router(state))
         .nest("/hangar", hangar::router(state))
+        .nest("/spiget", spiget::router(state))
         .nest("/plugins", plugins::router(state))
         .nest("/verify", verify::router(state))
         .with_state(state.clone())

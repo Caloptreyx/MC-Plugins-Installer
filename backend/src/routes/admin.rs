@@ -7,12 +7,16 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 #[derive(utoipa::ToSchema, serde::Serialize)]
 pub struct AdminSettings {
     curseforge_configured: bool,
+    blocked_projects: Vec<String>,
+    recommended_projects: Vec<String>,
 }
 
 impl From<&crate::settings::ExtensionSettingsData> for AdminSettings {
     fn from(settings: &crate::settings::ExtensionSettingsData) -> Self {
         Self {
             curseforge_configured: settings.curseforge_api_key.is_some(),
+            blocked_projects: settings.blocked_projects.clone(),
+            recommended_projects: settings.recommended_projects.clone(),
         }
     }
 }
@@ -64,10 +68,18 @@ mod put_settings {
 
     #[derive(ToSchema, Validate, Deserialize)]
     pub struct Payload {
-        /// The new key; an empty string removes the stored key.
+        /// The new key; an empty string removes the stored key, omitting keeps it unchanged.
         #[garde(length(chars, max = 255))]
         #[schema(max_length = 255)]
-        curseforge_api_key: String,
+        curseforge_api_key: Option<String>,
+        /// Blocked plugin keys in `source:id` format; omitting keeps them unchanged.
+        #[garde(length(max = 200))]
+        #[schema(max_items = 200)]
+        blocked_projects: Option<Vec<String>>,
+        /// Recommended plugin keys in `source:id` format; omitting keeps them unchanged.
+        #[garde(length(max = 200))]
+        #[schema(max_items = 200)]
+        recommended_projects: Option<Vec<String>>,
     }
 
     #[derive(ToSchema, Serialize)]
@@ -106,21 +118,50 @@ mod put_settings {
         }
 
         // a pasted key with a trailing newline is not a valid header value
-        let key = data.curseforge_api_key.trim();
-        if !key.is_empty() {
-            crate::curseforge::api_key_header(key)?;
-        }
+        let new_key = match data.curseforge_api_key {
+            Some(raw) => {
+                let key = raw.trim();
+                if !key.is_empty() {
+                    crate::curseforge::api_key_header(key)?;
+                    Some(Some(key.to_string()))
+                } else {
+                    Some(None)
+                }
+            }
+            None => None,
+        };
+
+        let new_blocked = data
+            .blocked_projects
+            .map(crate::settings::normalize_policy_list)
+            .transpose()?;
+        let new_recommended = data
+            .recommended_projects
+            .map(crate::settings::normalize_policy_list)
+            .transpose()?;
 
         let mut settings = state.settings.get_mut().await?;
         let extension = settings.find_mut_extension_settings::<ExtensionSettingsData>()?;
-        extension.curseforge_api_key = (!key.is_empty()).then(|| key.to_string());
+        if let Some(key) = new_key {
+            extension.curseforge_api_key = key;
+        }
+        if let Some(blocked) = new_blocked {
+            extension.blocked_projects = blocked;
+        }
+        if let Some(recommended) = new_recommended {
+            extension.recommended_projects = recommended;
+        }
         let response = AdminSettings::from(&*extension);
         settings.save().await?;
 
         activity_logger
             .log(
                 "mcplugins:settings.update",
-                serde_json::json!({ "curseforge_configured": response.curseforge_configured }),
+                serde_json::json!({
+                    "curseforge_configured": response.curseforge_configured,
+                    "blocked_count": response.blocked_projects.len(),
+                    "recommended_count": response.recommended_projects.len(),
+                }),
             )
             .await;
 

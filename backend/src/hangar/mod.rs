@@ -256,6 +256,7 @@ mod tests {
             game_versions: vec![],
             downloads: 0,
             published: published.into(),
+            changelog: None,
             files: vec![],
             dependencies: vec![],
         }

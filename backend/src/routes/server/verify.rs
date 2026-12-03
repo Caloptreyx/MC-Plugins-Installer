@@ -1,28 +1,32 @@
 //! `/mcplugins/verify`: compares the hash of one file in `plugins/` with the hash its source
-//! published, so a download or manual upload can be checked before it is put in place. Only the
-//! verdict is returned, never the hash itself.
+//! published, or (for sources without upstream checksums such as Spiget) checks that the file is a
+//! non-empty ZIP/JAR archive. Logs verification events to the server activity log.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use shared::State;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-#[derive(ToSchema, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(ToSchema, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Algorithm {
     Sha1,
     Sha256,
     Sha512,
     Curseforge,
+    /// Structural check (non-empty regular file with ZIP/JAR magic header `PK\x03\x04`) for
+    /// sources such as Spiget that do not publish file checksums.
+    Jar,
 }
 
 impl Algorithm {
-    fn wings(self) -> wings_api::Algorithm {
+    fn wings(self) -> Option<wings_api::Algorithm> {
         match self {
-            Algorithm::Sha1 => wings_api::Algorithm::Sha1,
-            Algorithm::Sha256 => wings_api::Algorithm::Sha256,
-            Algorithm::Sha512 => wings_api::Algorithm::Sha512,
-            Algorithm::Curseforge => wings_api::Algorithm::Curseforge,
+            Algorithm::Sha1 => Some(wings_api::Algorithm::Sha1),
+            Algorithm::Sha256 => Some(wings_api::Algorithm::Sha256),
+            Algorithm::Sha512 => Some(wings_api::Algorithm::Sha512),
+            Algorithm::Curseforge => Some(wings_api::Algorithm::Curseforge),
+            Algorithm::Jar => None,
         }
     }
 
@@ -31,9 +35,18 @@ impl Algorithm {
             Algorithm::Sha1 => Some(40),
             Algorithm::Sha256 => Some(64),
             Algorithm::Sha512 => Some(128),
-            Algorithm::Curseforge => None,
+            Algorithm::Curseforge | Algorithm::Jar => None,
         }
     }
+}
+
+/// Minimum valid size of a ZIP/JAR archive (End of Central Directory record is 22 bytes).
+const MIN_JAR_FILE_SIZE: u64 = 22;
+
+/// Whether the leading bytes of a file match a standard ZIP/JAR local file header (`PK\x03\x04`)
+/// or empty archive header (`PK\x05\x06`).
+pub fn is_zip_magic(header: &[u8]) -> bool {
+    header.len() >= 4 && matches!(&header[..4], b"PK\x03\x04" | b"PK\x05\x06")
 }
 
 /// Whether `name` is a temporary upload name: `.mcpi-upload-` + 8 to 32 letters or digits + `.tmp`.
@@ -67,20 +80,26 @@ fn is_verifiable_name(name: &str) -> bool {
 /// Whether `value` has the expected format and digest length for `algorithm`.
 fn is_valid_digest(algorithm: Algorithm, value: &str) -> bool {
     let value = value.trim();
-    match algorithm.expected_hex_len() {
-        Some(len) => value.len() == len && value.bytes().all(|b| b.is_ascii_hexdigit()),
-        None => {
+    match algorithm {
+        Algorithm::Jar => true,
+        Algorithm::Curseforge => {
             !value.is_empty()
                 && value.bytes().all(|b| b.is_ascii_digit())
                 && value.parse::<u64>().is_ok()
         }
+        Algorithm::Sha1 | Algorithm::Sha256 | Algorithm::Sha512 => algorithm
+            .expected_hex_len()
+            .is_some_and(|len| value.len() == len && value.bytes().all(|b| b.is_ascii_hexdigit())),
     }
 }
 
 /// Compares hashes: hex case-insensitively with exact digest lengths, CurseForge fingerprints as
 /// numbers.
 fn hashes_match(algorithm: Algorithm, actual: &str, expected: &str) -> bool {
-    if !is_valid_digest(algorithm, actual) || !is_valid_digest(algorithm, expected) {
+    if algorithm == Algorithm::Jar
+        || !is_valid_digest(algorithm, actual)
+        || !is_valid_digest(algorithm, expected)
+    {
         return false;
     }
     let (actual, expected) = (actual.trim(), expected.trim());
@@ -92,6 +111,7 @@ fn hashes_match(algorithm: Algorithm, actual: &str, expected: &str) -> bool {
         Algorithm::Sha1 | Algorithm::Sha256 | Algorithm::Sha512 => {
             actual.eq_ignore_ascii_case(expected)
         }
+        Algorithm::Jar => false,
     }
 }
 
@@ -102,14 +122,18 @@ mod post {
     use serde::{Deserialize, Serialize};
     use shared::{
         ApiError, GetState,
-        models::{server::GetServer, user::GetPermissionManager},
+        models::{
+            server::{GetServer, GetServerActivityLogger},
+            user::GetPermissionManager,
+        },
         response::{ApiResponse, ApiResponseResult},
     };
+    use tokio::io::AsyncReadExt;
     use utoipa::ToSchema;
 
     /// Checks per user and minute; one runs after every install.
     const LIMIT: u64 = 30;
-    /// Maximum file size (256 MiB) we will ask Wings to hash.
+    /// Maximum file size (256 MiB) we will ask Wings to hash or inspect.
     const MAX_VERIFY_FILE_SIZE: u64 = 256 * 1024 * 1024;
 
     #[derive(ToSchema, Validate, Deserialize)]
@@ -120,16 +144,21 @@ mod post {
         file: compact_str::CompactString,
         #[garde(skip)]
         algorithm: Algorithm,
-        /// Hex hash, or the CurseForge fingerprint as a decimal number.
-        #[garde(length(bytes, min = 1, max = 128))]
+        /// Hex hash, or the CurseForge fingerprint as a decimal number. Omit for `jar` checks.
+        #[garde(length(bytes, max = 128))]
         #[schema(max_length = 128)]
-        expected: String,
+        #[serde(default)]
+        expected: Option<String>,
     }
 
     #[derive(ToSchema, Serialize)]
     struct Response {
         /// `false` also when the file doesn't exist.
         matches: bool,
+        /// Lowercase hex SHA-256 of the verified file, returned only for `jar` checks when the user
+        /// also has `files.read-content` (used to record Spiget installs in the state file).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sha256: Option<compact_str::CompactString>,
     }
 
     #[utoipa::path(post, path = "/", responses(
@@ -151,6 +180,7 @@ mod post {
         state: GetState,
         permissions: GetPermissionManager,
         mut server: GetServer,
+        activity_logger: GetServerActivityLogger,
         shared::Payload(data): shared::Payload<Payload>,
     ) -> ApiResponseResult {
         permissions.has_server_permission("files.create")?;
@@ -166,7 +196,10 @@ mod post {
                 .with_status(StatusCode::BAD_REQUEST)
                 .ok();
         }
-        if !super::is_valid_digest(data.algorithm, &data.expected) {
+        let expected = data.expected.as_deref().unwrap_or_default();
+        if data.algorithm != Algorithm::Jar
+            && (expected.trim().is_empty() || !super::is_valid_digest(data.algorithm, expected))
+        {
             return ApiResponse::error("invalid expected hash")
                 .with_status(StatusCode::BAD_REQUEST)
                 .ok();
@@ -190,11 +223,12 @@ mod post {
             .await?
             .ignoring(ignored.clone().unwrap_or_default());
 
-        // Check that the target is a regular file within the size limit before asking Wings to hash it.
+        // Check that the target is a regular file within the size limit before asking Wings to hash/read it.
         let stat_body = wings_api::servers_server_files_stat::post::RequestBody {
             root: super::super::plugins::PLUGINS_DIRECTORY.into(),
             files: vec![data.file.clone()],
         };
+        let mut file_size: Option<u64> = None;
         match client
             .post_servers_server_files_stat(server.uuid, &stat_body)
             .await
@@ -206,19 +240,32 @@ mod post {
                     .find(|entry| entry.name == data.file)
                     .or_else(|| response.entries.first());
                 let Some(entry) = entry else {
-                    return ApiResponse::new_serialized(Response { matches: false }).ok();
+                    return ApiResponse::new_serialized(Response {
+                        matches: false,
+                        sha256: None,
+                    })
+                    .ok();
                 };
                 if !entry.file || entry.directory {
-                    return ApiResponse::new_serialized(Response { matches: false }).ok();
+                    return ApiResponse::new_serialized(Response {
+                        matches: false,
+                        sha256: None,
+                    })
+                    .ok();
                 }
                 if entry.size > MAX_VERIFY_FILE_SIZE {
                     return ApiResponse::error("plugin file is too large to verify")
                         .with_status(StatusCode::PAYLOAD_TOO_LARGE)
                         .ok();
                 }
+                file_size = Some(entry.size);
             }
             Err(wings_api::client::ApiHttpError::Http(StatusCode::NOT_FOUND, _)) => {
-                return ApiResponse::new_serialized(Response { matches: false }).ok();
+                return ApiResponse::new_serialized(Response {
+                    matches: false,
+                    sha256: None,
+                })
+                .ok();
             }
             Err(wings_api::client::ApiHttpError::Http(
                 StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED,
@@ -232,32 +279,122 @@ mod post {
             }
         }
 
-        let query = wings_api::servers_server_files_fingerprints::get::Query {
-            algorithm: Some(data.algorithm.wings()),
-            files: Some(vec![path]),
-            ignored,
-            ..Default::default()
-        };
-        let fingerprints = match client
-            .get_servers_server_files_fingerprints(server.uuid, &query)
-            .await
-        {
-            Ok(response) => response.fingerprints,
-            Err(wings_api::client::ApiHttpError::Http(StatusCode::NOT_FOUND, _)) => {
-                return ApiResponse::new_serialized(Response { matches: false }).ok();
-            }
-            Err(err) => {
-                tracing::warn!(server = %server.uuid, "failed to fingerprint a plugin: {err:?}");
-                return ApiResponse::error("the node could not check the file")
-                    .with_status(StatusCode::BAD_GATEWAY)
+        let (matches, sha256) = if let Some(wings_algorithm) = data.algorithm.wings() {
+            let query = wings_api::servers_server_files_fingerprints::get::Query {
+                algorithm: Some(wings_algorithm),
+                files: Some(vec![path]),
+                ignored,
+                ..Default::default()
+            };
+            let fingerprints = match client
+                .get_servers_server_files_fingerprints(server.uuid, &query)
+                .await
+            {
+                Ok(response) => response.fingerprints,
+                Err(wings_api::client::ApiHttpError::Http(StatusCode::NOT_FOUND, _)) => {
+                    return ApiResponse::new_serialized(Response {
+                        matches: false,
+                        sha256: None,
+                    })
                     .ok();
+                }
+                Err(err) => {
+                    tracing::warn!(server = %server.uuid, "failed to fingerprint a plugin: {err:?}");
+                    return ApiResponse::error("the node could not check the file")
+                        .with_status(StatusCode::BAD_GATEWAY)
+                        .ok();
+                }
+            };
+
+            let matches = super::super::plugins::find_fingerprint(&fingerprints, &data.file)
+                .is_some_and(|actual| super::hashes_match(data.algorithm, &actual, expected));
+            (matches, None)
+        } else {
+            // Structural JAR check: must be non-empty (>= 22 bytes) and start with a ZIP magic header.
+            if file_size.is_some_and(|size| size < super::MIN_JAR_FILE_SIZE) {
+                (false, None)
+            } else {
+                let contents_query = wings_api::servers_server_files_contents::get::Query {
+                    file: Some(path.clone()),
+                    max_size: Some(MAX_VERIFY_FILE_SIZE),
+                    ignored: ignored.clone(),
+                    ..Default::default()
+                };
+                let mut reader = match client
+                    .get_servers_server_files_contents(server.uuid, &contents_query)
+                    .await
+                {
+                    Ok(reader) => reader,
+                    Err(wings_api::client::ApiHttpError::Http(StatusCode::NOT_FOUND, _)) => {
+                        return ApiResponse::new_serialized(Response {
+                            matches: false,
+                            sha256: None,
+                        })
+                        .ok();
+                    }
+                    Err(wings_api::client::ApiHttpError::Http(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        _,
+                    )) => {
+                        return ApiResponse::error("plugin file is too large to verify")
+                            .with_status(StatusCode::PAYLOAD_TOO_LARGE)
+                            .ok();
+                    }
+                    Err(err) => {
+                        tracing::warn!(server = %server.uuid, "failed to read plugin header for verification: {err:?}");
+                        return ApiResponse::error("the node could not check the file")
+                            .with_status(StatusCode::BAD_GATEWAY)
+                            .ok();
+                    }
+                };
+
+                let mut header = [0u8; 4];
+                let valid_zip = reader.read_exact(&mut header).await.is_ok()
+                    && super::is_zip_magic(&header);
+                drop(reader);
+
+                let sha256 = if valid_zip
+                    && permissions
+                        .has_server_permission("files.read-content")
+                        .is_ok()
+                {
+                    let fp_query = wings_api::servers_server_files_fingerprints::get::Query {
+                        algorithm: Some(wings_api::Algorithm::Sha256),
+                        files: Some(vec![path]),
+                        ignored,
+                        ..Default::default()
+                    };
+                    client
+                        .get_servers_server_files_fingerprints(server.uuid, &fp_query)
+                        .await
+                        .ok()
+                        .and_then(|response| {
+                            super::super::plugins::find_fingerprint(
+                                &response.fingerprints,
+                                &data.file,
+                            )
+                        })
+                        .map(|hash| hash.to_ascii_lowercase())
+                } else {
+                    None
+                };
+
+                (valid_zip, sha256)
             }
         };
 
-        let matches = super::super::plugins::find_fingerprint(&fingerprints, &data.file)
-            .is_some_and(|actual| super::hashes_match(data.algorithm, &actual, &data.expected));
+        activity_logger
+            .log(
+                "server:mcplugins.verify",
+                serde_json::json!({
+                    "file": data.file,
+                    "algorithm": data.algorithm,
+                    "matches": matches,
+                }),
+            )
+            .await;
 
-        ApiResponse::new_serialized(Response { matches }).ok()
+        ApiResponse::new_serialized(Response { matches, sha256 }).ok()
     }
 }
 
@@ -270,6 +407,15 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zip_magic_recognizes_jar_headers() {
+        assert!(is_zip_magic(b"PK\x03\x04extra"));
+        assert!(is_zip_magic(b"PK\x05\x06"));
+        assert!(!is_zip_magic(b"PK\x03"));
+        assert!(!is_zip_magic(b"<!DOCTYPE html>"));
+        assert!(!is_zip_magic(b""));
+    }
 
     #[test]
     fn plugin_jars_and_upload_names_can_be_checked() {
@@ -337,6 +483,8 @@ mod tests {
         assert!(!is_valid_digest(Algorithm::Curseforge, "-1"));
         assert!(!is_valid_digest(Algorithm::Curseforge, "+42"));
         assert!(!is_valid_digest(Algorithm::Curseforge, "42abc"));
+
+        assert!(is_valid_digest(Algorithm::Jar, ""));
     }
 
     #[test]
@@ -351,6 +499,7 @@ mod tests {
         assert!(!hashes_match(Algorithm::Sha256, sha256, sha256_diff));
         assert!(!hashes_match(Algorithm::Sha1, "abcdef01", "ABCDEF01"));
         assert!(!hashes_match(Algorithm::Sha1, "", ""));
+        assert!(!hashes_match(Algorithm::Jar, sha1, sha1));
     }
 
     #[test]

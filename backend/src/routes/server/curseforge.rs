@@ -43,6 +43,10 @@ mod status {
     struct Response {
         /// Whether CurseForge can be used as a plugin source.
         curseforge: bool,
+        /// Admin-blocked projects in normalized `source:id` format.
+        blocked_projects: Vec<String>,
+        /// Admin-recommended projects in normalized `source:id` format.
+        recommended_projects: Vec<String>,
     }
 
     #[utoipa::path(get, path = "/", responses(
@@ -53,8 +57,12 @@ mod status {
     pub async fn route(state: GetState, permissions: GetPermissionManager) -> ApiResponseResult {
         super::guard(&state, &permissions, "curseforge", super::BROWSE_LIMIT).await?;
 
+        let policy = crate::settings::server_policy(&state).await?;
+
         ApiResponse::new_serialized(Response {
-            curseforge: crate::settings::curseforge_key(&state).await?.is_some(),
+            curseforge: policy.curseforge,
+            blocked_projects: policy.blocked_projects,
+            recommended_projects: policy.recommended_projects,
         })
         .ok()
     }
@@ -267,6 +275,48 @@ mod versions {
     }
 }
 
+mod changelog {
+    use axum::extract::Path;
+    use serde::Serialize;
+    use shared::{
+        ApiError, GetState,
+        models::user::GetPermissionManager,
+        response::{ApiResponse, ApiResponseResult},
+    };
+    use utoipa::ToSchema;
+
+    #[derive(ToSchema, Serialize)]
+    struct Response {
+        changelog: String,
+    }
+
+    #[utoipa::path(get, path = "/", responses(
+        (status = OK, body = inline(Response)),
+        (status = UNAUTHORIZED, body = ApiError),
+        (status = NOT_FOUND, body = ApiError),
+        (status = TOO_MANY_REQUESTS, body = ApiError),
+        (status = SERVICE_UNAVAILABLE, body = ApiError),
+    ), params(
+        ("server" = uuid::Uuid, description = "The server ID"),
+        ("project" = String, description = "The CurseForge project ID", example = "31043"),
+        ("file" = String, description = "The CurseForge file ID", example = "5000001"),
+    ))]
+    pub async fn route(
+        state: GetState,
+        permissions: GetPermissionManager,
+        Path((_server, project, file)): Path<(String, String, String)>,
+    ) -> ApiResponseResult {
+        super::guard(&state, &permissions, "curseforge", super::BROWSE_LIMIT).await?;
+
+        let mod_id = crate::curseforge::parse_id(&project)?;
+        let file_id = crate::curseforge::parse_id(&file)?;
+        let key = super::api_key(&state).await?;
+        let changelog = crate::curseforge::changelog(&state, &key, mod_id, file_id).await?;
+
+        ApiResponse::new_serialized(Response { changelog }).ok()
+    }
+}
+
 mod fingerprints {
     use crate::curseforge::FingerprintMatch;
     use axum::http::StatusCode;
@@ -351,7 +401,10 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
             "/projects/{project}",
             leaf(OpenApiRouter::new().routes(routes!(project::route)).nest(
                 "/versions",
-                leaf(OpenApiRouter::new().routes(routes!(versions::route))),
+                leaf(OpenApiRouter::new().routes(routes!(versions::route)).nest(
+                    "/{file}/changelog",
+                    leaf(OpenApiRouter::new().routes(routes!(changelog::route))),
+                )),
             )),
         )
         .with_state(state.clone())

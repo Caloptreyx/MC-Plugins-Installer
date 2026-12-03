@@ -21,6 +21,7 @@ mod curseforge;
 mod hangar;
 mod routes;
 mod settings;
+mod spiget;
 mod wings;
 
 #[derive(Default)]

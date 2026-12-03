@@ -1,6 +1,6 @@
 [package]
 name = "dev_caloptreyx_mcplugins"
-description = "Browse, install and manage Minecraft server plugins from Modrinth, Hangar and CurseForge."
+description = "Browse, install and manage Minecraft server plugins from Modrinth, Hangar, CurseForge and SpigotMC."
 authors = ["Caloptreyx"]
 version = "1.1.5"
 edition = { workspace = true }
@@ -11,6 +11,7 @@ wings-api = { workspace = true }
 async-trait = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
+base64 = { workspace = true }
 chrono = { workspace = true }
 compact_str = { workspace = true }
 futures-util = { workspace = true }

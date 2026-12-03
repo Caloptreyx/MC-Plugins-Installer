@@ -595,6 +595,35 @@ async fn lookup_mod_summaries(
         .collect())
 }
 
+/// HTML changelog for a single CurseForge file, cached for 5 minutes.
+pub async fn changelog(
+    state: &State,
+    key: &str,
+    mod_id: i64,
+    file_id: i64,
+) -> Result<String, anyhow::Error> {
+    state
+        .cache
+        .cached(
+            &format!("{CACHE_PREFIX}::curseforge::changelog::{mod_id}::{file_id}"),
+            CACHE_TTL,
+            || async {
+                let project: Envelope<Mod> =
+                    fetch_json(get(key, &format!("/v1/mods/{mod_id}"))?).await?;
+                if project.data.class_id != Some(BUKKIT_PLUGINS_CLASS_ID) {
+                    return Err(not_a_plugin());
+                }
+                let result: Envelope<String> = fetch_json(get(
+                    key,
+                    &format!("/v1/mods/{mod_id}/files/{file_id}/changelog"),
+                )?)
+                .await?;
+                Ok::<_, anyhow::Error>(result.data)
+            },
+        )
+        .await
+}
+
 /// Checks an API key against CurseForge without touching the stored settings.
 pub async fn verify_key(key: &str) -> Result<(), anyhow::Error> {
     let response = get(key, &format!("/v1/games/{MINECRAFT_GAME_ID}"))?
